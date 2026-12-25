@@ -32,6 +32,22 @@ const IT_ADDRESS_RE = new RegExp(
     `\\p{Lu}[\\p{L}'’.-]*,?\\s+\\d{1,4}(?:\\/[A-Za-z0-9]{1,3}|[A-Za-z])?(?![\\p{L}\\p{N}])`,
   "gu",
 );
+const MONTH =
+  "January|February|March|April|May|June|July|August|September|October|November|December|" +
+  "Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec|" +
+  "gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre";
+const YEAR = "(?:19|20)\\d{2}";
+const FULL_DATE =
+  `\\d{1,2}[/.-]\\d{1,2}[/.-]${YEAR}|${YEAR}-\\d{1,2}-\\d{1,2}|` +
+  `\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?(?:${MONTH}),?\\s+${YEAR}|(?:${MONTH})\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+${YEAR}`;
+const BIRTH_KEYWORD = "born|birth|birthday|d\\.?o\\.?b\\.?|nat[oaie]|nascita|compleanno";
+/** A full date up to 60 characters after a birth keyword on the same line. */
+const DOB_DATE_RE = new RegExp(
+  `(?<!\\p{L})(?:${BIRTH_KEYWORD})(?!\\p{L})[^\\n]{0,60}?(?<![\\p{L}\\p{N}])(${FULL_DATE})(?![\\p{L}\\p{N}])`,
+  "dgiu",
+);
+/** A bare year straight after `born in` / `nato nel`. */
+const DOB_YEAR_RE = new RegExp(`(?<!\\p{L})(?:born\\s+in|nat[oaie]\\s+nel)\\s+(${YEAR})(?!\\p{N})`, "dgiu");
 const AGE_RES: RegExp[] = [
   /(\d{1,3})[\s-]*(?:years?|yrs?)[\s-]+old\b/gi,
   /\baged?\s+(\d{1,3})\b/gi,
@@ -119,12 +135,23 @@ function cards(text: string): Detection[] {
 }
 
 function accounts(text: string): Detection[] {
-  const out = simple(text, PREFIXED_ID_RE, "ACCOUNT");
-  for (const m of text.matchAll(KEYWORD_ACCOUNT_RE)) {
+  return [...simple(text, PREFIXED_ID_RE, "ACCOUNT"), ...captured(text, KEYWORD_ACCOUNT_RE, "ACCOUNT")];
+}
+
+/** The first capture group of each match. */
+function captured(text: string, re: RegExp, type: EntityType): Detection[] {
+  const out: Detection[] = [];
+  for (const m of text.matchAll(re)) {
     const [start, end] = m.indices?.[1] ?? [0, 0];
-    if (end > start) out.push(hit(start, end, "ACCOUNT"));
+    if (end > start) out.push(hit(start, end, type));
   }
   return out;
+}
+
+function birthDates(text: string): Detection[] {
+  return [...captured(text, DOB_DATE_RE, "DATE_OF_BIRTH"), ...captured(text, DOB_YEAR_RE, "DATE_OF_BIRTH")].sort(
+    (a, b) => a.start - b.start,
+  );
 }
 
 function ips(text: string): Detection[] {
@@ -181,6 +208,7 @@ export function detectDirectPatterns(text: string, defaultPhoneCountry: string):
     ...accounts(text),
     ...simple(text, EN_ADDRESS_RE, "ADDRESS"),
     ...simple(text, IT_ADDRESS_RE, "ADDRESS"),
+    ...birthDates(text),
     ...personalUrls(text),
     ...simple(text, CODICE_FISCALE_RE, "GOV_ID"),
     ...simple(text, SSN_RE, "GOV_ID"),

@@ -101,6 +101,28 @@ describe("pattern detector", () => {
     const t = "12 of 340 tests in room 4B; via email 12 times; Via email, 3 people; on Quarry Road; 3 big road trips";
     expect(await spans(t, "ADDRESS")).toEqual([]);
   });
+  it("detects English birth dates near a birth keyword", async () => {
+    const t = [
+      "I am referring Dahlia, born 28 September 1987, for assessment.",
+      "She was born on March 3, 1985 and he was born in 1990, which is odd.",
+      "Date of birth: 1985-03-12. DOB 03/12/1985. D.O.B.: 4th of July 1976.",
+      "My date of birth is wrong in the system. It should read 11 December 1977, not the payslip date.",
+    ].join("\n");
+    expect(await spans(t, "DATE_OF_BIRTH")).toEqual([
+      "28 September 1987", "March 3, 1985", "1990", "1985-03-12", "03/12/1985", "4th of July 1976", "11 December 1977",
+    ]);
+  });
+  it("detects Italian birth dates near a birth keyword", async () => {
+    const t = [
+      "Mario, nato a Roma il 3 marzo 1985, e Giulia, nata nel 1993.",
+      "La mia data di nascita nel sistema è errata. Deve essere 27/08/1982, non quella in busta paga.",
+    ].join("\n");
+    expect(await spans(t, "DATE_OF_BIRTH")).toEqual(["3 marzo 1985", "1993", "27/08/1982"]);
+  });
+  it("leaves dates without a birth keyword on the same line alone", async () => {
+    const t = "The review moves to 14 September 2025.\nDate of birth\nThe kickoff is on 3 March 2026. Natale 25/12/2025. Release 2024.11.03";
+    expect(await spans(t, "DATE_OF_BIRTH")).toEqual([]);
+  });
   it("detects IP", async () => {
     expect(await spans("from 192.168.1.10 and 2001:db8::1 ok", "IP")).toEqual(["192.168.1.10", "2001:db8::1"]);
   });
