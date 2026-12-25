@@ -17,6 +17,27 @@ describe("pattern detector", () => {
   it("detects PHONE", async () => {
     expect(await spans("call +39 347 123 4567", "PHONE")).toEqual(["+39 347 123 4567"]);
   });
+  it("detects UK and US national-format phones when the default country is IT", async () => {
+    expect(await spans("text me on 07400 123456 or 07400123456", "PHONE")).toEqual(["07400 123456", "07400123456"]);
+    expect(await spans("call (201) 555-0123 or 2015550123.", "PHONE")).toEqual(["(201) 555-0123", "2015550123"]);
+  });
+  it("does not read order, invoice or SKU numbers as fallback-country phones", async () => {
+    const t = "Order #48213907, SKU 7790-4412-0098, invoice 20241103-0042, release 2024.11.03";
+    expect(await spans(t, "PHONE")).toEqual([]);
+  });
+  it("detects prefixed account and customer IDs", async () => {
+    expect(await spans("lock the account ACC-36550882 now", "ACCOUNT")).toEqual(["ACC-36550882"]);
+    expect(await spans("Riferimento: CUST-0012345.", "ACCOUNT")).toEqual(["CUST-0012345"]);
+  });
+  it("detects bare account numbers after an account keyword", async () => {
+    expect(await spans("My account number is 12345678.", "ACCOUNT")).toEqual(["12345678"]);
+    expect(await spans("customer no. 0044-1923-77 please", "ACCOUNT")).toEqual(["0044-1923-77"]);
+    expect(await spans("il numero di conto 98765432 e il codice cliente: 5550123", "ACCOUNT")).toEqual(["98765432", "5550123"]);
+  });
+  it("leaves tickets, orders, SKUs and short references alone", async () => {
+    const t = "Ticket INC-20931, Order #48213907, SKU 7790-4412-0098, build 4.2.17, account since 2019";
+    expect(await spans(t, "ACCOUNT")).toEqual([]);
+  });
   it("detects IBAN", async () => {
     expect(await spans("IBAN IT60 X054 2811 1010 0000 0123 456", "IBAN")).toEqual(["IT60 X054 2811 1010 0000 0123 456"]);
   });
@@ -58,12 +79,78 @@ describe("pattern detector", () => {
     expect(await spans("RSSMRC80A01H501U", "GOV_ID")).toEqual(["RSSMRC80A01H501U"]);
     expect(await spans("ssn 123-45-6789", "GOV_ID")).toEqual(["123-45-6789"]);
   });
+  it("detects a codice fiscale written in groups", async () => {
+    expect(await spans("CF: RSSMRC 80A01 H501U.", "GOV_ID")).toEqual(["RSSMRC 80A01 H501U"]);
+    expect(await spans("codice fiscale rss mrc 80a01 h501u", "GOV_ID")).toEqual(["rss mrc 80a01 h501u"]);
+  });
+  it("detects English street addresses", async () => {
+    const t = "Collect it at 47 Quarry Road? Or 116 Foxglove Close, 221B Baker Street and 10 Downing St.";
+    expect(await spans(t, "ADDRESS")).toEqual(["47 Quarry Road", "116 Foxglove Close", "221B Baker Street", "10 Downing St"]);
+  });
+  it("detects Italian street addresses", async () => {
+    const t = "Sono in Via dei Tigli 12? Poi Corso dei Frutteti 111, Baku e Piazza San Marco, 3 e Viale Monza 25/B e Vicolo dell'Orto 4.";
+    expect(await spans(t, "ADDRESS")).toEqual([
+      "Via dei Tigli 12",
+      "Corso dei Frutteti 111",
+      "Piazza San Marco, 3",
+      "Viale Monza 25/B",
+      "Vicolo dell'Orto 4",
+    ]);
+  });
+  it("leaves counts, rooms and street names without a number alone", async () => {
+    const t = "12 of 340 tests in room 4B; via email 12 times; Via email, 3 people; on Quarry Road; 3 big road trips";
+    expect(await spans(t, "ADDRESS")).toEqual([]);
+  });
+  it("detects English birth dates near a birth keyword", async () => {
+    const t = [
+      "I am referring Dahlia, born 28 September 1987, for assessment.",
+      "She was born on March 3, 1985 and he was born in 1990, which is odd.",
+      "Date of birth: 1985-03-12. DOB 03/12/1985. D.O.B.: 4th of July 1976.",
+      "My date of birth is wrong in the system. It should read 11 December 1977, not the payslip date.",
+    ].join("\n");
+    expect(await spans(t, "DATE_OF_BIRTH")).toEqual([
+      "28 September 1987", "March 3, 1985", "1990", "1985-03-12", "03/12/1985", "4th of July 1976", "11 December 1977",
+    ]);
+  });
+  it("detects Italian birth dates near a birth keyword", async () => {
+    const t = [
+      "Mario, nato a Roma il 3 marzo 1985, e Giulia, nata nel 1993.",
+      "La mia data di nascita nel sistema è errata. Deve essere 27/08/1982, non quella in busta paga.",
+    ].join("\n");
+    expect(await spans(t, "DATE_OF_BIRTH")).toEqual(["3 marzo 1985", "1993", "27/08/1982"]);
+  });
+  it("leaves dates without a birth keyword on the same line alone", async () => {
+    const t = "The review moves to 14 September 2025.\nDate of birth\nThe kickoff is on 3 March 2026. Natale 25/12/2025. Release 2024.11.03";
+    expect(await spans(t, "DATE_OF_BIRTH")).toEqual([]);
+  });
   it("detects IP", async () => {
     expect(await spans("from 192.168.1.10 and 2001:db8::1 ok", "IP")).toEqual(["192.168.1.10", "2001:db8::1"]);
   });
-  it("detects only URLs with a query string", async () => {
+  it("detects URLs with a query string, not plain company pages", async () => {
     expect(await spans("https://acme.com/pricing", "URL")).toEqual([]);
     expect(await spans("see https://x.com/r?token=abc.", "URL")).toEqual(["https://x.com/r?token=abc"]);
+  });
+  it("detects personal profile and booking URLs without a query string", async () => {
+    const t = [
+      "https://www.linkedin.com/in/mario-rossi-123/",
+      "https://medium.com/@anna.b",
+      "https://portal.acme.example/u/anna.bianchi.",
+      "https://site.example/members/jsmith13",
+      "https://outlook.example/book/AnnaBianchi",
+      "https://uni.example/~mrossi/cv.html",
+    ].join(" ");
+    expect(await spans(t, "URL")).toEqual([
+      "https://www.linkedin.com/in/mario-rossi-123/",
+      "https://medium.com/@anna.b",
+      "https://portal.acme.example/u/anna.bianchi",
+      "https://site.example/members/jsmith13",
+      "https://outlook.example/book/AnnaBianchi",
+      "https://uni.example/~mrossi/cv.html",
+    ]);
+  });
+  it("leaves company pages and bare profile sections alone", async () => {
+    const t = "https://acme.example/products/users https://acme.example/members https://acme.example/user/ https://acme.example/blog/in";
+    expect(await spans(t, "URL")).toEqual([]);
   });
   it("rejects with AbortError when already aborted", async () => {
     const c = new AbortController();

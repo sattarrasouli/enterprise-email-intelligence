@@ -5,6 +5,22 @@
     "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] },
     "test": { "dependsOn": ["^build"] },
     "typecheck": { "dependsOn": ["^build"] },
-    "lint": {}
+    "lint": {},
+    "eval:pii": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": [
+        "PII_LEVEL",
+        "LLM_SANITIZE",
+        "LLM_ANALYZE",
+        "LLM_DRAFT",
+        "OLLAMA_BASE_URL",
+        "DEEPSEEK_API_KEY",
+        "COMPAT_PROVIDERS",
+        "VAULT_MASTER_KEY",
+        "PII_DETECTOR_TIMEOUT_MS"
+      ]
+    },
+    "eval:pii:ci": { "dependsOn": ["^build"], "cache": false, "passThroughEnv": ["PII_LEVEL", "PII_DETECTOR_TIMEOUT_MS"] }
   }
 }

@@ -10,7 +10,9 @@
     "build": "turbo run build",
     "test": "turbo run test",
     "lint": "turbo run lint",
-    "typecheck": "turbo run typecheck"
+    "typecheck": "turbo run typecheck",
+    "eval:pii": "turbo run eval:pii --filter=@eei/eval --log-prefix=none",
+    "eval:pii:ci": "turbo run eval:pii:ci --filter=@eei/eval --log-prefix=none"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

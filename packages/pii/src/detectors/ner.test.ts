@@ -52,4 +52,30 @@ describe("createNerDetector", () => {
       .catch((e: Error) => e);
     expect((err as Error).message).not.toContain("secret");
   });
+
+  it("re-splits chunks over the token limit so a late name is still classified", async () => {
+    const row = "ref;+39 333 123 4567;IT60X0542811101000000123456;2024-03-01;12,50\n";
+    const text = row.repeat(19) + "Contact: Rossi\n";
+    const countTokens = async (t: string) => Math.ceil(t.length * 0.7) + 2; // dense text: ~0.7 tokens/char
+    const seen: number[] = [];
+    const classify = vi.fn(async (t: string) => {
+      seen.push(await countTokens(t));
+      return t.includes("Rossi") ? rossi : [];
+    });
+    const dets = await createNerDetector({ classify, countTokens }).detect(text, new AbortController().signal);
+    expect(Math.max(...seen)).toBeLessThanOrEqual(510);
+    expect(classify.mock.calls.length).toBeGreaterThan(1);
+    const at = text.indexOf("Rossi");
+    expect(dets).toEqual([{ start: at, end: at + 5, type: "PERSON", source: "ner", score: 0.99 }]);
+  });
+
+  it("fails when a chunk cannot fit the token limit", async () => {
+    const classify = vi.fn(async () => []);
+    const err = await createNerDetector({ classify, countTokens: async () => 10_000 })
+      .detect("secret Rossi text", new AbortController().signal)
+      .catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).not.toContain("secret");
+    expect(classify).not.toHaveBeenCalled();
+  });
 });

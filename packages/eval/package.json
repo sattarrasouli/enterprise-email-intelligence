@@ -1,0 +1,34 @@
+{
+  "name": "@eei/eval",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "eval:pii": "tsx src/run-pii.ts --langs en,it --per-lang 200 --seed 1 --detectors patterns,ner,llm",
+    "eval:pii:ci": "tsx src/run-pii.ts --langs en,it --per-lang 40 --seed 1 --detectors patterns,ner --classes direct"
+  },
+  "dependencies": {
+    "@eei/core": "workspace:*",
+    "@eei/llm": "workspace:*",
+    "@eei/pii": "workspace:*",
+    "libphonenumber-js": "^1.13.19",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "tsx": "^4.23.16"
+  }
+}
