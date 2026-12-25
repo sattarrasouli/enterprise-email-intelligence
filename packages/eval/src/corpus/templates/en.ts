@@ -1,6 +1,7 @@
 import { tpl, type EmailTemplate } from "../schema.js";
+import { enVariants } from "./en-variants.js";
 
-export const enTemplates: EmailTemplate[] = [
+export const enBaseTemplates: EmailTemplate[] = [
   // Support and accounts
   tpl("Cannot log in to account {{ACCOUNT}}",
     "Hi {{TO_FIRST}},", "",
@@ -63,7 +64,7 @@ export const enTemplates: EmailTemplate[] = [
     "Sorry for the short notice,", "{{FROM_NAME}}"),
   tpl("Accommodation request",
     "Dear HR,", "",
-    "As a {{AGE_PHRASE}} employee living with {{HEALTH}}, I would like a standing desk. My manager is {{TO_NAME}}.", "",
+    "As an employee, {{AGE_PHRASE}}, living with {{HEALTH}}, I would like a standing desk. My manager is {{TO_NAME}}.", "",
     "Thank you,", "{{FROM_NAME}}"),
   tpl("Union meeting on Thursday",
     "Hello {{TO_FIRST}},", "",
@@ -83,7 +84,7 @@ export const enTemplates: EmailTemplate[] = [
     "On Friday, {{PERSON}} wrote:", "> Responses are optional and confidential.", "", "{{FROM_NAME}}"),
   tpl("Promotion to {{JOB_TITLE}}",
     "Dear {{TO_NAME}},", "",
-    "Congratulations to {{PERSON}}, a {{AGE_PHRASE}} colleague from {{LOCATION}}, on the promotion.", "The announcement goes out at 9am.", "",
+    "Congratulations to {{PERSON}}, a colleague, {{AGE_PHRASE}}, from {{LOCATION}}, on the promotion.", "The announcement goes out at 9am.", "",
     "-- ", "{{FROM_NAME}}", "{{JOB_TITLE}}", "{{EMPLOYER}}"),
   // Medical
   tpl("Appointment confirmation for {{TO_NAME}}",
@@ -105,7 +106,7 @@ export const enTemplates: EmailTemplate[] = [
   tpl("Re: Prescription renewal",
     "Hello {{TO_FIRST}},", "",
     "I can renew the prescription for {{HEALTH}}. The pharmacy near {{ADDRESS}} has it in stock.", "",
-    "On Wednesday, {{FROM_NAME}} wrote:", "> Could you renew my medication? I am {{AGE_PHRASE}}.", "", "{{FROM_NAME}}"),
+    "On Wednesday, {{FROM_NAME}} wrote:", "> Could you renew my medication? Patient details: {{AGE_PHRASE}}.", "", "{{FROM_NAME}}"),
   // Travel and personal
   tpl("Your itinerary to {{LOCATION}}",
     "Dear {{TO_NAME}},", "",
@@ -199,7 +200,7 @@ export const enTemplates: EmailTemplate[] = [
   // Sensitive-category extras
   tpl("Fingerprint reader not recognising me",
     "Hi {{TO_FIRST}},", "",
-    "The door reader rejects my {{BIOMETRIC}}. I am {{AGE_PHRASE}} and my hands are dry in winter.", "Can security re-enrol me? Badge owner: {{FROM_EMAIL}}.", "",
+    "The door reader rejects my {{BIOMETRIC}}. As a staff member, {{AGE_PHRASE}}, my hands are dry in winter.", "Can security re-enrol me? Badge owner: {{FROM_EMAIL}}.", "",
     "{{FROM_NAME}}"),
   tpl("Consent form for the pilot",
     "Dear {{TO_NAME}},", "",
@@ -288,3 +289,5 @@ export const enTemplates: EmailTemplate[] = [
     "The monthly plan is now €19.99, the yearly plan €199 and the premium tier €349.50. Invoice 20241103-0042 applies from 1 April.", "",
     "Finance"),
 ];
+
+export const enTemplates: EmailTemplate[] = [...enBaseTemplates, ...enVariants];

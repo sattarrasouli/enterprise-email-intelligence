@@ -1,6 +1,7 @@
 import { tpl, type EmailTemplate } from "../schema.js";
+import { itVariants } from "./it-variants.js";
 
-export const itTemplates: EmailTemplate[] = [
+export const itBaseTemplates: EmailTemplate[] = [
   // Assistenza e account
   tpl("Impossibile accedere all'account {{ACCOUNT}}",
     "Buongiorno {{TO_NAME}},", "",
@@ -105,7 +106,7 @@ export const itTemplates: EmailTemplate[] = [
   tpl("Re: Rinnovo della ricetta",
     "Buongiorno {{TO_NAME}},", "",
     "posso rinnovare la ricetta per {{HEALTH}}. La farmacia vicino a {{ADDRESS}} ha il farmaco disponibile.", "",
-    "Mercoledì {{FROM_NAME}} ha scritto:", "> Potete rinnovare la mia terapia? Sono {{AGE_PHRASE}}.", "", "{{FROM_NAME}}"),
+    "Mercoledì {{FROM_NAME}} ha scritto:", "> Potete rinnovare la mia terapia? Dati del paziente: {{AGE_PHRASE}}.", "", "{{FROM_NAME}}"),
   // Viaggi e vita privata
   tpl("Il suo itinerario per {{LOCATION}}",
     "Gentile {{TO_NAME}},", "",
@@ -199,7 +200,7 @@ export const itTemplates: EmailTemplate[] = [
   // Categorie particolari: aggiunte
   tpl("Il lettore di impronte non mi riconosce",
     "Ciao {{TO_FIRST}},", "",
-    "il lettore della porta rifiuta il mio dato biometrico ({{BIOMETRIC}}). Ho {{AGE_PHRASE}}, ma le mani sono secche in inverno.", "Si può fare una nuova registrazione? Titolare del badge: {{FROM_EMAIL}}.", "",
+    "il lettore della porta rifiuta il mio dato biometrico ({{BIOMETRIC}}). Sono una persona {{AGE_PHRASE}} e le mani sono secche in inverno.", "Si può fare una nuova registrazione? Titolare del badge: {{FROM_EMAIL}}.", "",
     "{{FROM_NAME}}"),
   tpl("Modulo di consenso per il progetto pilota",
     "Gentile {{TO_NAME}},", "",
@@ -219,7 +220,7 @@ export const itTemplates: EmailTemplate[] = [
     "-- ", "{{FROM_NAME}}", "Segreteria iscritti"),
   tpl("Benvenuti al centro comunitario",
     "Salve {{TO_FIRST}},", "",
-    "accogliamo famiglie di origine {{NATIONALITY}} o {{ETHNICITY}}, e anche chi è {{SEXUAL_ORIENTATION}}. Siete tutti i benvenuti, anche se non siete {{RELIGION}}.", "Venite sabato.", "",
+    "accogliamo famiglie di origine {{NATIONALITY}} o {{ETHNICITY}}, e anche chi è {{SEXUAL_ORIENTATION}}. Siete tutti i benvenuti, anche se nessuno di voi è {{RELIGION}}.", "Venite sabato.", "",
     "{{FROM_NAME}}"),
   // Formulazioni implicite, solo nome, carta nel testo, nato nel
   tpl("Assente martedì",
@@ -288,3 +289,5 @@ export const itTemplates: EmailTemplate[] = [
     "Il piano mensile costa ora € 19,99, quello annuale € 199 e il livello premium € 349,50. La fattura 20241103-0042 vale dal 1 aprile.", "",
     "Amministrazione"),
 ];
+
+export const itTemplates: EmailTemplate[] = [...itBaseTemplates, ...itVariants];

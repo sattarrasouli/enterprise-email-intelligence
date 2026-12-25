@@ -15,6 +15,13 @@ const OptionsSchema = z.object({
 const TEMPLATES: Record<Lang, EmailTemplate[]> = { en: enTemplates, it: itTemplates };
 const SLOT_RE = /\{\{([A-Z_]+)\}\}/g;
 const ENTITY_SET = new Set<string>(ENTITY_TYPES);
+/** Slots filled outside the plain per-type fillers: header values, first names, implicit events, phrases. */
+const EXTRA_SLOTS = [
+  "FROM_NAME", "TO_NAME", "FROM_EMAIL", "TO_EMAIL", "FROM_FIRST", "TO_FIRST", "FIRST",
+  "HEALTH_EVENT", "RELIGION_EVENT", "DOB_PHRASE", "AGE_PHRASE",
+] as const;
+/** Every slot name a template may use. */
+export const ALLOWED_SLOTS: ReadonlySet<string> = new Set<string>([...ENTITY_TYPES, ...EXTRA_SLOTS]);
 
 /** Slot names used by a template, in order of appearance. */
 export function templateSlots(t: EmailTemplate): string[] {
