@@ -1,20 +1,33 @@
 import type { Detection } from "@eei/core";
 import type { Detector } from "../detector.js";
 import { alignTokens, type NerToken } from "./align.js";
-import { chunkText } from "./chunk.js";
+import { chunkText, fitChunkToTokens } from "./chunk.js";
 
 export const DEFAULT_NER_MODEL = "Xenova/distilbert-base-multilingual-cased-ner-hrl";
+
+/** The model reads 512 tokens; the rest is truncated. Keep a little headroom. */
+export const MAX_NER_TOKENS = 510;
 
 export type NerOptions = {
   model?: string;
   cacheDir?: string;
   classify?: (text: string) => Promise<NerToken[]>;
+  /**
+   * Token count of `text` including special tokens. Defaults to the model tokenizer. With a custom
+   * `classify` and no `countTokens`, chunks are sized by characters only.
+   */
+  countTokens?: (text: string) => Promise<number>;
 };
 
 type RawToken = { entity?: string | undefined; entity_group?: string | undefined; word: string; score: number };
 
-function makeTransformersClassifier(model: string, cacheDir: string | undefined) {
-  let pending: Promise<(text: string) => Promise<NerToken[]>> | null = null;
+type Backend = {
+  classify: (text: string) => Promise<NerToken[]>;
+  countTokens: (text: string) => Promise<number>;
+};
+
+function makeTransformersBackend(model: string, cacheDir: string | undefined): Backend {
+  let pending: Promise<{ classify: Backend["classify"]; count: (text: string) => number }> | null = null;
 
   const create = async () => {
     const { pipeline } = await import("@huggingface/transformers");
@@ -22,20 +35,28 @@ function makeTransformersClassifier(model: string, cacheDir: string | undefined)
       dtype: "q8",
       ...(cacheDir ? { cache_dir: cacheDir } : {}),
     });
-    return async (text: string): Promise<NerToken[]> => {
-      const out = (await pipe(text)) as RawToken[];
-      return out.map((t) => ({ entity: t.entity ?? t.entity_group ?? "", word: t.word, score: t.score }));
+    return {
+      classify: async (text: string): Promise<NerToken[]> => {
+        const out = (await pipe(text)) as RawToken[];
+        return out.map((t) => ({ entity: t.entity ?? t.entity_group ?? "", word: t.word, score: t.score }));
+      },
+      count: (text: string): number => pipe.tokenizer.encode(text).length,
     };
   };
 
-  return async (text: string): Promise<NerToken[]> => {
+  const load = () => {
     if (!pending) {
       pending = create().catch((err: unknown) => {
         pending = null; // allow a later call to retry
         throw err;
       });
     }
-    return (await pending)(text);
+    return pending;
+  };
+
+  return {
+    classify: async (text) => (await load()).classify(text),
+    countTokens: async (text) => (await load()).count(text),
   };
 }
 
@@ -44,9 +65,9 @@ function abortError(): DOMException {
 }
 
 export function createNerDetector(opts: NerOptions = {}): Detector {
-  const classify =
-    opts.classify ??
-    makeTransformersClassifier(opts.model ?? DEFAULT_NER_MODEL, opts.cacheDir ?? process.env.EEI_MODEL_CACHE);
+  const backend = makeTransformersBackend(opts.model ?? DEFAULT_NER_MODEL, opts.cacheDir ?? process.env.EEI_MODEL_CACHE);
+  const classify = opts.classify ?? backend.classify;
+  const countTokens = opts.countTokens ?? (opts.classify ? undefined : backend.countTokens);
 
   return {
     name: "ner",
@@ -54,15 +75,20 @@ export function createNerDetector(opts: NerOptions = {}): Detector {
       if (signal.aborted) throw abortError();
       const seen = new Set<string>();
       const out: Detection[] = [];
+      // Char chunks first; any chunk over the token limit is re-split so the model never truncates.
       for (const chunk of chunkText(text)) {
         if (signal.aborted) throw abortError();
-        const tokens = await classify(chunk.text);
-        for (const d of alignTokens(chunk.text, tokens)) {
-          const abs = { ...d, start: d.start + chunk.offset, end: d.end + chunk.offset };
-          const key = `${abs.start}:${abs.end}:${abs.type}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          out.push(abs);
+        const pieces = countTokens ? await fitChunkToTokens(chunk, countTokens, MAX_NER_TOKENS) : [chunk];
+        for (const piece of pieces) {
+          if (signal.aborted) throw abortError();
+          const tokens = await classify(piece.text);
+          for (const d of alignTokens(piece.text, tokens)) {
+            const abs = { ...d, start: d.start + piece.offset, end: d.end + piece.offset };
+            const key = `${abs.start}:${abs.end}:${abs.type}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(abs);
+          }
         }
       }
       return out;
