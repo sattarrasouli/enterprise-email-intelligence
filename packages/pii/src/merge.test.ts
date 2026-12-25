@@ -26,9 +26,19 @@ describe("mergeDetections", () => {
     const out = mergeDetections([d(20, 25, "PERSON", "ner"), d(0, 5, "ORG", "ner"), d(5, 10, "EMAIL", "pattern")]);
     expect(out.map((x) => [x.start, x.type])).toEqual([[5, "EMAIL"], [20, "PERSON"]]);
   });
-  it("drops partial overlaps against the winner only", () => {
-    const out = mergeDetections([d(0, 10, "PERSON", "ner"), d(8, 12, "LOCATION", "ner"), d(12, 15, "AGE", "ner")]);
-    expect(out.map((x) => x.type)).toEqual(["PERSON", "AGE"]);
+  it("merges a chain of overlaps into one span typed by the winner", () => {
+    const out = mergeDetections([d(0, 10, "PERSON", "ner"), d(8, 12, "LOCATION", "ner"), d(11, 15, "AGE", "ner")]);
+    expect(out).toEqual([d(0, 15, "PERSON", "ner")]);
+  });
+  it("keeps touching but non-overlapping spans apart", () => {
+    const out = mergeDetections([d(0, 10, "PERSON", "ner"), d(10, 14, "AGE", "ner")]);
+    expect(out.map((x) => [x.start, x.end, x.type])).toEqual([[0, 10, "PERSON"], [10, 14, "AGE"]]);
+  });
+  it("covers the loser's uncovered part on a partial overlap", () => {
+    const text = "Via Roma Marco Bellini";
+    const out = mergeDetections([d(9, 22, "PERSON", "ner"), d(0, 14, "ADDRESS", "llm")]);
+    expect(out).toEqual([d(0, 22, "ADDRESS", "llm")]);
+    expect(text.slice(out[0]!.start, out[0]!.end)).toContain("Bellini");
   });
   it("does not mutate input", () => {
     const input = [d(5, 9, "PERSON", "ner"), d(0, 3, "PERSON", "ner")];
