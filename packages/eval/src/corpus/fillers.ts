@@ -1,7 +1,7 @@
 import { type EntityType } from "@eei/core";
 import { cities } from "@eei/pii";
 import { getExampleNumber, type CountryCode } from "libphonenumber-js";
-import examples from "libphonenumber-js/examples.mobile.json" with { type: "json" };
+import examples from "libphonenumber-js/examples.mobile.json";
 import { EN_FIRST, EN_LAST, FOLD, IT_FIRST, IT_LAST } from "./names.js";
 import { PHRASES } from "./phrases.js";
 import type { Rng } from "./rng.js";

@@ -19,3 +19,30 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
+
+  eval:
+    needs: check
+    runs-on: ubuntu-latest
+    env:
+      RUN_MODEL_TESTS: "1"
+      EEI_MODEL_CACHE: .cache/models
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/cache@v4
+        with:
+          path: .cache/models
+          key: models-Xenova-distilbert-base-multilingual-cased-ner-hrl-q8
+      # No Ollama in CI: only direct identifiers (patterns + NER) are gated here.
+      - run: pnpm eval:pii:ci
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pii-eval-report
+          path: packages/eval/reports/
+          if-no-files-found: ignore
