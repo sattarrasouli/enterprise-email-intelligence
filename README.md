@@ -56,7 +56,8 @@ LLM_SANITIZE=ollama:llama3.2:3b VAULT_MASTER_KEY=$(openssl rand -base64 32) \
 ```
 
 `PII_DETECTOR_TIMEOUT_MS` (default 20000) sets the per-detector timeout for the
-sanitizer and the eval's startup probe. Reports are written to
+sanitizer and the eval's startup probe (both eval tasks pass it through Turbo;
+CI sets 120000 so a cold-cache model download fits in the probe). Reports are written to
 `packages/eval/reports/` and hold scores and run metadata only, never email text.
 
 ## Privacy design
@@ -129,8 +130,9 @@ the table and 0.984 on the `FAIL` line.)
 
 On the held-out run, the misses are ACCOUNT (en 17/22, it 18/24 caught) and
 PERSON (en 389/395, it 389/396). The ACCOUNT misses are bare digit runs with no
-account keyword next to them, which the latest corpus added on purpose. The
-detectors have not been tuned to that corpus yet, so the gate is currently red.
+account keyword next to them, which the latest corpus added on purpose. PERSON
+misses alone are enough to keep recall below 0.99, so the gate is currently red
+in both runs; the detectors have not been tuned to this corpus yet.
 
 ## Limitations
 
@@ -142,8 +144,8 @@ detectors have not been tuned to that corpus yet, so the gate is currently red.
   the local LLM stage needs Ollama, which was not available here.
 - `DATE_OF_BIRTH` is tokenized as a direct identifier. That is stricter than the
   spec's month/year generalization, and it is a deliberate deviation.
-- Partial leaks of quasi, special, EMAIL and ADDRESS values are scored by
-  whole-value matching, so a partly surviving value can count as caught. PERSON
+- Partial leaks of quasi, special, EMAIL, ADDRESS, URL, IP and DATE_OF_BIRTH
+  values are scored by whole-value matching, so a partly surviving value can count as caught. PERSON
   (any name part) and digit-bearing types (any 6-digit run) are scored stricter.
 - The corpus is synthetic (templates plus paraphrases, invented names, fictional
   domains). Real mail will be messier. Phone numbers are random numbers that

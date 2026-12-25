@@ -30,6 +30,8 @@ jobs:
     env:
       RUN_MODEL_TESTS: "1"
       EEI_MODEL_CACHE: .cache/models
+      # A cold cache downloads the NER model inside the startup probe.
+      PII_DETECTOR_TIMEOUT_MS: "120000"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v6

@@ -17,9 +17,10 @@
         "OLLAMA_BASE_URL",
         "DEEPSEEK_API_KEY",
         "COMPAT_PROVIDERS",
-        "VAULT_MASTER_KEY"
+        "VAULT_MASTER_KEY",
+        "PII_DETECTOR_TIMEOUT_MS"
       ]
     },
-    "eval:pii:ci": { "dependsOn": ["^build"], "cache": false, "passThroughEnv": ["PII_LEVEL"] }
+    "eval:pii:ci": { "dependsOn": ["^build"], "cache": false, "passThroughEnv": ["PII_LEVEL", "PII_DETECTOR_TIMEOUT_MS"] }
   }
 }
