@@ -1,12 +1,12 @@
 import { isIP } from "node:net";
 import type { Detection, EntityType } from "@eei/core";
 import { electronicFormatIBAN, isValidIBAN } from "ibantools";
-import { findPhoneNumbersInText, type CountryCode } from "libphonenumber-js";
+import { findPhoneNumbersInText, getCountries, type CountryCode } from "libphonenumber-js";
 import type { Detector } from "../detector.js";
 import { luhnValid } from "./luhn.js";
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
-const IBAN_RE = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b/g;
+const EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,63}/g;
+const IBAN_RE = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b/gi;
 const CARD_RE = /\b\d(?:[ -]?\d){12,18}\b/g;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
 const IPV6_RE = /(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])/g;
@@ -14,7 +14,7 @@ const URL_RE = /\bhttps?:\/\/[^\s<>"'[\]]+/gi;
 const CODICE_FISCALE_RE = /\b[A-Z]{6}\d{2}[A-EHLMPR-T]\d{2}[A-Z]\d{3}[A-Z]\b/gi;
 const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
 const AGE_RES: RegExp[] = [
-  /(\d{1,3})\s*(?:years?|yrs?)[ -]old/gi,
+  /(\d{1,3})[\s-]*(?:years?|yrs?)[\s-]+old\b/gi,
   /\baged?\s+(\d{1,3})\b/gi,
   /\bho\s+(\d{1,3})\s+anni\b/gi,
   /\b(\d{1,3})enne\b/gi,
@@ -31,23 +31,23 @@ function* matches(re: RegExp, text: string): Generator<{ start: number; end: num
   }
 }
 
-/** Shrink an IBAN candidate from the right, one 4-character group at a time, until valid. */
+/** Shrink an IBAN candidate from the right, one non-space character at a time, until valid. */
 function validIbanLength(candidate: string): number | null {
-  let compact = candidate.replace(/ /g, "");
+  let compact = candidate.replace(/ /g, "").toUpperCase();
   while (compact.length >= 15) {
     const formatted = electronicFormatIBAN(compact);
     if (formatted !== null && isValidIBAN(formatted)) return compact.length;
-    compact = compact.slice(0, -4);
+    compact = compact.slice(0, -1);
   }
   return null;
 }
 
-/** Map a compact-length prefix back to an offset within the spaced candidate. */
-function spacedEnd(candidate: string, compactLen: number): number {
+/** Map a count of significant (non space/dash) characters back to an offset within the candidate. */
+function spacedEnd(candidate: string, significantLen: number): number {
   let seen = 0;
   for (let i = 0; i < candidate.length; i++) {
-    if (candidate[i] !== " ") seen++;
-    if (seen === compactLen) return i + 1;
+    if (candidate[i] !== " " && candidate[i] !== "-") seen++;
+    if (seen === significantLen) return i + 1;
   }
   return candidate.length;
 }
@@ -61,20 +61,27 @@ function ibans(text: string): Detection[] {
   return out;
 }
 
-function phones(text: string, defaultCountry: string): Detection[] {
-  let found;
-  try {
-    found = findPhoneNumbersInText(text, { defaultCountry: defaultCountry as CountryCode });
-  } catch {
-    return [];
-  }
-  return found.map((p) => hit(p.startsAt, p.endsAt, "PHONE"));
+const COUNTRIES = new Set<string>(getCountries());
+
+function assertCountry(country: string): CountryCode {
+  if (!COUNTRIES.has(country)) throw new Error("Unsupported defaultPhoneCountry");
+  return country as CountryCode;
+}
+
+function phones(text: string, defaultCountry: CountryCode): Detection[] {
+  return findPhoneNumbersInText(text, { defaultCountry }).map((p) => hit(p.startsAt, p.endsAt, "PHONE"));
 }
 
 function cards(text: string): Detection[] {
   const out: Detection[] = [];
   for (const m of matches(CARD_RE, text)) {
-    if (luhnValid(m.value.replace(/[ -]/g, ""))) out.push(hit(m.start, m.end, "CARD"));
+    const digits = m.value.replace(/[ -]/g, "");
+    for (let n = Math.min(19, digits.length); n >= 13; n--) {
+      if (luhnValid(digits.slice(0, n))) {
+        out.push(hit(m.start, m.start + spacedEnd(m.value, n), "CARD"));
+        break;
+      }
+    }
   }
   return out;
 }
@@ -103,9 +110,10 @@ function simple(text: string, re: RegExp, type: EntityType): Detection[] {
 
 /** Synchronous direct-class detections. Safe to run on already-sanitized text. */
 export function detectDirectPatterns(text: string, defaultPhoneCountry: string): Detection[] {
+  const country = assertCountry(defaultPhoneCountry);
   return [
     ...simple(text, EMAIL_RE, "EMAIL"),
-    ...phones(text, defaultPhoneCountry),
+    ...phones(text, country),
     ...ibans(text),
     ...cards(text),
     ...ips(text),
@@ -127,6 +135,7 @@ function agePhrases(text: string): Detection[] {
 }
 
 export function createPatternDetector(opts: { defaultPhoneCountry: string }): Detector {
+  assertCountry(opts.defaultPhoneCountry);
   return {
     name: "pattern",
     detect(text, signal) {

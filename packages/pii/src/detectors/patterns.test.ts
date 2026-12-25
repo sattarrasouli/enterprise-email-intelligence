@@ -23,6 +23,28 @@ describe("pattern detector", () => {
   it("shrinks an IBAN candidate that swallowed trailing text", async () => {
     expect(await spans("IT60 X054 2811 1010 0000 0123 456 AB12 CD34", "IBAN")).toEqual(["IT60 X054 2811 1010 0000 0123 456"]);
   });
+  it("shrinks an IBAN candidate that swallowed 1-3 trailing characters", async () => {
+    expect(await spans("IT60 X054 2811 1010 0000 0123 456 AB", "IBAN")).toEqual(["IT60 X054 2811 1010 0000 0123 456"]);
+  });
+  it("detects a lowercase IBAN", async () => {
+    expect(await spans("iban it60x0542811101000000123456 ok", "IBAN")).toEqual(["it60x0542811101000000123456"]);
+  });
+  it("detects a card followed by extra digits", async () => {
+    expect(await spans("card 4111 1111 1111 1111 123", "CARD")).toEqual(["4111 1111 1111 1111"]);
+  });
+  it("detects hyphenated ages", async () => {
+    expect(await spans("a 47-year-old engineer", "AGE")).toEqual(["47-year-old"]);
+  });
+  it("throws on an unsupported phone country", () => {
+    expect(() => createPatternDetector({ defaultPhoneCountry: "ZZ" })).toThrow();
+    expect(() => detectDirectPatterns("x", "ZZ")).toThrow();
+  });
+  it("processes a long no-@ run quickly", () => {
+    const t = "a".repeat(50_000);
+    const start = performance.now();
+    detectDirectPatterns(t, "IT");
+    expect(performance.now() - start).toBeLessThan(100);
+  });
   it("detects CARD only when Luhn passes", async () => {
     expect(await spans("card 4111 1111 1111 1111", "CARD")).toEqual(["4111 1111 1111 1111"]);
     expect(await spans("order 4111 1111 1111 1112", "CARD")).toEqual([]);
