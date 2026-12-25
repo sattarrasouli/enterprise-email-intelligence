@@ -1,7 +1,6 @@
 import { type EntityType } from "@eei/core";
 import { cities } from "@eei/pii";
-import { getExampleNumber, type CountryCode } from "libphonenumber-js";
-import examples from "libphonenumber-js/examples.mobile.json";
+import { parsePhoneNumberFromString, type PhoneNumber } from "libphonenumber-js/max";
 import { EN_FIRST, EN_LAST, FOLD, IT_FIRST, IT_LAST } from "./names.js";
 import { PHRASES } from "./phrases.js";
 import type { Rng } from "./rng.js";
@@ -104,10 +103,25 @@ export function makeCard(rng: Rng): string {
   return groups.join(rng.pick([" ", "-"]));
 }
 
-function makePhone(rng: Rng, lang: Lang): string {
+/** Random national significant numbers per country, mobile or landline shaped. */
+const PHONE_CANDIDATE = {
+  IT: (rng: Rng) => (rng.int(0, 1) === 0 ? `3${digits(rng, 9)}` : `0${digits(rng, rng.int(5, 9))}`),
+  GB: (rng: Rng) => (rng.int(0, 1) === 0 ? `7${digits(rng, 9)}` : `${rng.pick(["1", "2"])}${digits(rng, 9)}`),
+  US: (rng: Rng) => `${rng.int(2, 9)}${rng.int(0, 8)}${rng.int(0, 9)}${rng.int(2, 9)}${digits(rng, 6)}`,
+};
+
+/** A random number that full libphonenumber metadata accepts as valid for one of IT, GB, US. */
+function randomPhone(rng: Rng): { country: keyof typeof PHONE_CANDIDATE; n: PhoneNumber } {
   const country = rng.pick(["IT", "GB", "US"] as const);
-  const n = getExampleNumber(country as CountryCode, examples);
-  if (!n) throw new Error("no example number");
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const n = parsePhoneNumberFromString(PHONE_CANDIDATE[country](rng), country);
+    if (n?.isValid()) return { country, n };
+  }
+  throw new Error(`no valid ${country} phone after 500 attempts`);
+}
+
+function makePhone(rng: Rng, lang: Lang): string {
+  const { country, n } = randomPhone(rng);
   const national = n.formatNational();
   const [head = "", ...rest] = national.split(" ");
   switch (rng.int(0, 5)) {
@@ -185,6 +199,22 @@ function makeUrl(rng: Rng, p: Person): string {
   }
 }
 
+/** Prefixed IDs and keyword-prefixed bare digits in several lengths, not one fixed `ACC-` shape. */
+function makeAccount(rng: Rng, lang: Lang): string {
+  const run = () => digits(rng, rng.int(6, 10));
+  const grouped = () => `${digits(rng, 4)} ${digits(rng, 4)}`;
+  const prefixed = () => `${rng.pick(["ACC", "CUST", "CLI", "MBR", "AC"])}-${run()}`;
+  const keyword =
+    lang === "en"
+      ? [`account number ${run()}`, `acct no. ${run()}`, `customer ID ${run()}`, `member no. ${grouped()}`]
+      : [`conto n. ${grouped()}`, `numero cliente ${run()}`, `codice cliente ${run()}`, `tessera n. ${run()}`];
+  switch (rng.int(0, 3)) {
+    case 0: return prefixed();
+    case 1: return run();
+    default: return rng.pick(keyword);
+  }
+}
+
 function makeIp(rng: Rng): string {
   const net = rng.pick(["192.0.2", "198.51.100", "203.0.113"]);
   return `${net}.${rng.int(2, 250)}`;
@@ -210,7 +240,7 @@ export function fillEntity(rng: Rng, lang: Lang, type: EntityType): string {
     case "IBAN": return makeIban(rng);
     case "CARD": return makeCard(rng);
     case "GOV_ID": return makeGovId(rng, lang);
-    case "ACCOUNT": return `ACC-${digits(rng, 8)}`;
+    case "ACCOUNT": return makeAccount(rng, lang);
     case "IP": return makeIp(rng);
     case "URL": return makeUrl(rng, person(rng, lang));
     case "DATE_OF_BIRTH": return makeDob(rng, lang);
