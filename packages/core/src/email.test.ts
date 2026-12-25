@@ -20,6 +20,11 @@ describe("RawEmailSchema", () => {
   it("accepts a valid RawEmail", () => {
     expect(RawEmailSchema.safeParse(validRaw).success).toBe(true);
   });
+  it("accepts receivedAt with a timezone offset", () => {
+    expect(
+      RawEmailSchema.safeParse({ ...validRaw, receivedAt: "2026-01-01T10:00:00+01:00" }).success,
+    ).toBe(true);
+  });
   it("rejects a RawEmail without messageId", () => {
     expect(RawEmailSchema.safeParse({ ...validRaw, messageId: undefined }).success).toBe(false);
   });
@@ -35,7 +40,10 @@ describe("classOf", () => {
     expect(classOf("ORG")).toBeNull();
   });
   it("classifies every entity type", () => {
-    for (const t of ENTITY_TYPES) expect(() => classOf(t)).not.toThrow();
+    for (const t of ENTITY_TYPES) {
+      expect(() => classOf(t)).not.toThrow();
+      expect(classOf(t)).not.toBeUndefined();
+    }
   });
 });
 

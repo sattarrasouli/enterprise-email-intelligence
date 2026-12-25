@@ -1,0 +1,122 @@
+import { z } from "zod";
+
+const PROVIDERS = ["deepseek", "ollama", "compat"] as const;
+
+export class ConfigError extends Error {
+  readonly keys: readonly string[];
+  constructor(keys: readonly string[]) {
+    super(`Invalid configuration: ${keys.join(", ")}`);
+    this.name = "ConfigError";
+    this.keys = keys;
+  }
+}
+
+const CompatProviderSchema = z.object({
+  name: z.string().min(1),
+  baseURL: z.string().min(1),
+  apiKeyEnv: z.string().min(1).optional(),
+  locality: z.enum(["local", "cloud"]),
+});
+export type CompatProvider = z.infer<typeof CompatProviderSchema>;
+
+/** Shallow check only; deep parsing lives in @eei/llm. */
+const modelId = z.string().refine((v) => {
+  const i = v.indexOf(":");
+  return i > 0 && i < v.length - 1 && (PROVIDERS as readonly string[]).includes(v.slice(0, i));
+});
+
+const list = (lower: boolean) =>
+  z.string().transform((s) =>
+    s
+      .split(",")
+      .map((x) => (lower ? x.trim().toLowerCase() : x.trim()))
+      .filter((x) => x.length > 0),
+  );
+
+const masterKey = z.string().transform((s, ctx) => {
+  const buf = Buffer.from(s, "base64");
+  if (buf.length !== 32 || buf.toString("base64") !== s.trim()) {
+    ctx.addIssue({ code: "custom", message: "invalid" });
+    return z.NEVER;
+  }
+  return buf;
+});
+
+const compatJson = z.string().transform((s, ctx) => {
+  try {
+    return JSON.parse(s) as unknown;
+  } catch {
+    ctx.addIssue({ code: "custom", message: "invalid" });
+    return z.NEVER;
+  }
+});
+
+const EnvSchema = z.object({
+  LLM_SANITIZE: modelId,
+  LLM_ANALYZE: modelId.optional(),
+  LLM_DRAFT: modelId.optional(),
+  OLLAMA_BASE_URL: z.string().min(1).default("http://localhost:11434"),
+  DEEPSEEK_API_KEY: z.string().min(1).optional(),
+  COMPAT_PROVIDERS: compatJson.pipe(z.array(CompatProviderSchema)).default([]),
+  VAULT_MASTER_KEY: masterKey,
+  PII_LEVEL: z.enum(["standard", "strict"]).default("standard"),
+  PII_DETECTOR_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
+  PII_DEFAULT_PHONE_COUNTRY: z.string().min(1).default("IT"),
+  ORG_DOMAINS: list(true).default([]),
+  PII_ALLOWLIST: list(false).default([]),
+});
+
+export interface AppConfig {
+  llm: { sanitize: string; analyze?: string; draft?: string };
+  ollama: { baseURL: string };
+  deepseek?: { apiKey: string };
+  compat: CompatProvider[];
+  vault: { masterKey: Buffer };
+  pii: {
+    level: "standard" | "strict";
+    detectorTimeoutMs: number;
+    defaultPhoneCountry: string;
+    orgDomains: string[];
+    allowlist: string[];
+  };
+}
+
+/**
+ * Validates env into AppConfig. Throws ConfigError listing invalid env var
+ * names only; values (which may be secrets) never appear in the message.
+ */
+export function loadConfig(env: Record<string, string | undefined>): AppConfig {
+  const cleaned: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && v !== "") cleaned[k] = v;
+
+  const parsed = EnvSchema.safeParse(cleaned);
+  if (!parsed.success) {
+    const keys = new Set<string>();
+    for (const issue of parsed.error.issues) keys.add(String(issue.path[0] ?? "env"));
+    throw new ConfigError([...keys]);
+  }
+  const e = parsed.data;
+  const usesDeepseek = [e.LLM_SANITIZE, e.LLM_ANALYZE, e.LLM_DRAFT].some((m) =>
+    m?.startsWith("deepseek:"),
+  );
+  if (usesDeepseek && !e.DEEPSEEK_API_KEY) throw new ConfigError(["DEEPSEEK_API_KEY"]);
+
+  return {
+    llm: {
+      sanitize: e.LLM_SANITIZE,
+      ...(e.LLM_ANALYZE !== undefined && { analyze: e.LLM_ANALYZE }),
+      ...(e.LLM_DRAFT !== undefined && { draft: e.LLM_DRAFT }),
+    },
+    ollama: { baseURL: e.OLLAMA_BASE_URL },
+    ...(e.DEEPSEEK_API_KEY !== undefined && { deepseek: { apiKey: e.DEEPSEEK_API_KEY } }),
+    compat: e.COMPAT_PROVIDERS,
+    vault: { masterKey: e.VAULT_MASTER_KEY },
+    pii: {
+      level: e.PII_LEVEL,
+      detectorTimeoutMs: e.PII_DETECTOR_TIMEOUT_MS,
+      defaultPhoneCountry: e.PII_DEFAULT_PHONE_COUNTRY,
+      orgDomains: e.ORG_DOMAINS,
+      allowlist: e.PII_ALLOWLIST,
+    },
+  };
+}

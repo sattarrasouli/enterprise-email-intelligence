@@ -16,7 +16,7 @@ export const RawEmailSchema = z.object({
   cc: z.array(AddressSchema),
   subject: z.string(),
   text: z.string(),
-  receivedAt: z.iso.datetime(),
+  receivedAt: z.iso.datetime({ offset: true }),
   labels: z.array(z.string()),
 });
 export type RawEmail = z.infer<typeof RawEmailSchema>;
