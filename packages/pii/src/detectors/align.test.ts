@@ -70,4 +70,43 @@ describe("alignTokens", () => {
     const d = alignTokens(text, [t("B-PER", "▁Marco")]);
     expect(text.slice(d[0]!.start, d[0]!.end)).toBe("Marco");
   });
+
+  it("recovers from accent-stripped subwords without leaking fragments", () => {
+    const text = "Ciao Niccolò D'Angelo!";
+    const d = alignTokens(text, [
+      t("B-PER", "Nic"), t("I-PER", "##col"), t("I-PER", "##o"),
+      t("I-PER", "D"), t("I-PER", "'"), t("I-PER", "Angelo"),
+    ]);
+    expect(d).toHaveLength(1);
+    expect(text.slice(d[0]!.start, d[0]!.end)).toBe("Niccolò D'Angelo");
+  });
+
+  it("does not leave a fragment around an unknown piece", () => {
+    const text = "Mario Ü Rossi";
+    const d = alignTokens(text, [t("B-PER", "Mario"), t("I-PER", "[UNK]"), t("I-PER", "Rossi")]);
+    const covered = d.map((x) => text.slice(x.start, x.end)).join("|");
+    expect(covered).toContain("Mario");
+    expect(covered).toContain("Rossi");
+  });
+
+  it("keeps an apostrophe token inside one name", () => {
+    const text = "Ludovica Dell'Acqua";
+    const d = alignTokens(text, [
+      t("B-PER", "Ludovica"), t("I-PER", "Dell"), t("I-PER", "'"), t("I-PER", "Acqua"),
+    ]);
+    expect(d).toHaveLength(1);
+    expect(text.slice(d[0]!.start, d[0]!.end)).toBe("Ludovica Dell'Acqua");
+  });
+
+  it("aligns a B- token far after the cursor", () => {
+    const text = "Anna " + "filler words here and more ".repeat(5) + "Giovanni";
+    const d = alignTokens(text, [t("B-PER", "Anna"), t("B-PER", "Giovanni")]);
+    expect(d.map((x) => text.slice(x.start, x.end))).toEqual(["Anna", "Giovanni"]);
+  });
+
+  it("snaps entities to word boundaries", () => {
+    const text = "Dear Niccolò,";
+    const d = alignTokens(text, [t("B-PER", "Nic"), t("I-PER", "##col")]);
+    expect(text.slice(d[0]!.start, d[0]!.end)).toBe("Niccolò");
+  });
 });

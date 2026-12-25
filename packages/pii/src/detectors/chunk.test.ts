@@ -43,4 +43,21 @@ describe("chunkText", () => {
     for (let i = 1; i < chunks.length; i++) expect(chunks[i]!.offset).toBeGreaterThan(chunks[i - 1]!.offset);
     expect(rebuild(chunks)).toBe(text);
   });
+
+  it("keeps a spaced multi-word PII whole in some chunk across a boundary", () => {
+    const pii = "Giulia Maria Bianchi";
+    const words = "lorem ipsum dolor sit amet ";
+    // pad so the first chunk boundary (last space before 1500) falls inside the PII
+    let head = words.repeat(60).slice(0, 1490);
+    head = head.slice(0, head.lastIndexOf(" ") + 1);
+    while (head.length < 1490) head += "x";
+    const text = head + pii + " " + words.repeat(10);
+    const at = text.indexOf(pii);
+    expect(at).toBeLessThan(1500);
+    expect(at + pii.length).toBeGreaterThan(1500);
+    const chunks = chunkText(text);
+    expect(chunks.some((c) => c.text.includes(pii))).toBe(true);
+    expect(chunks[0]!.text.includes(pii)).toBe(false);
+    expect(chunkText(text, 1500, 0).some((c) => c.text.includes(pii))).toBe(false);
+  });
 });
