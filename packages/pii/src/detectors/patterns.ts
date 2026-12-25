@@ -19,6 +19,19 @@ const PREFIXED_ID_RE = /\b[A-Z]{2,5}-\d{6,12}\b/g;
 /** A digit run (6+ digits, dashes allowed) right after an account keyword; order and invoice numbers stay out. */
 const KEYWORD_ACCOUNT_RE =
   /\b(?:account|acct|customer|client|member|policy|conto|cliente|tessera|polizza)(?:\s+(?:number|no\.?|num\.?|nr\.?|n\.|id|numero))?\s*(?:is|è)?\s*[:#]?\s*(\d(?:-?\d){5,17})\b/dgi;
+const STREET_SUFFIX =
+  "Street|St|Road|Rd|Lane|Ln|Avenue|Ave|Close|Way|Row|Hill|View|Drive|Dr|Court|Ct|Place|Pl|Boulevard|Blvd|" +
+  "Crescent|Terrace|Square|Gardens|Grove|Mews|Parade|Walk|Rise|Green|Park|Highway|Hwy|Circle";
+/** House number, 1-3 capitalised words, street type: `47 Quarry Road`, `221B Baker Street`. */
+const EN_ADDRESS_RE = new RegExp(`\\b\\d{1,5}[A-Z]?\\s+(?:\\p{Lu}[\\p{L}'’-]*\\s+){1,3}(?:${STREET_SUFFIX})\\b`, "gu");
+const IT_STREET_TYPE = "Via|Viale|Vicolo|Vico|Corso|Piazza|Piazzale|Largo|Strada|Lungomare|Lungotevere|Contrada|Borgo|Salita";
+const IT_PARTICLE = "da|di|de|del|dei|degli|delle|della|dello|al|alla|ai|alle";
+/** Street type, name words (capitalised or particles), civic number: `Via dei Tigli 12`, `Viale Monza 25/B`. */
+const IT_ADDRESS_RE = new RegExp(
+  `\\b(?:${IT_STREET_TYPE})\\s+(?:(?:\\p{Lu}[\\p{L}'’.-]*|${IT_PARTICLE})\\s+|(?:dell|d|all|sull)['’]){0,4}` +
+    `\\p{Lu}[\\p{L}'’.-]*,?\\s+\\d{1,4}(?:\\/[A-Za-z0-9]{1,3}|[A-Za-z])?(?![\\p{L}\\p{N}])`,
+  "gu",
+);
 const AGE_RES: RegExp[] = [
   /(\d{1,3})[\s-]*(?:years?|yrs?)[\s-]+old\b/gi,
   /\baged?\s+(\d{1,3})\b/gi,
@@ -166,6 +179,8 @@ export function detectDirectPatterns(text: string, defaultPhoneCountry: string):
     ...cards(text),
     ...ips(text),
     ...accounts(text),
+    ...simple(text, EN_ADDRESS_RE, "ADDRESS"),
+    ...simple(text, IT_ADDRESS_RE, "ADDRESS"),
     ...personalUrls(text),
     ...simple(text, CODICE_FISCALE_RE, "GOV_ID"),
     ...simple(text, SSN_RE, "GOV_ID"),

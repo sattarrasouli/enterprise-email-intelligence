@@ -83,6 +83,24 @@ describe("pattern detector", () => {
     expect(await spans("CF: RSSMRC 80A01 H501U.", "GOV_ID")).toEqual(["RSSMRC 80A01 H501U"]);
     expect(await spans("codice fiscale rss mrc 80a01 h501u", "GOV_ID")).toEqual(["rss mrc 80a01 h501u"]);
   });
+  it("detects English street addresses", async () => {
+    const t = "Collect it at 47 Quarry Road? Or 116 Foxglove Close, 221B Baker Street and 10 Downing St.";
+    expect(await spans(t, "ADDRESS")).toEqual(["47 Quarry Road", "116 Foxglove Close", "221B Baker Street", "10 Downing St"]);
+  });
+  it("detects Italian street addresses", async () => {
+    const t = "Sono in Via dei Tigli 12? Poi Corso dei Frutteti 111, Baku e Piazza San Marco, 3 e Viale Monza 25/B e Vicolo dell'Orto 4.";
+    expect(await spans(t, "ADDRESS")).toEqual([
+      "Via dei Tigli 12",
+      "Corso dei Frutteti 111",
+      "Piazza San Marco, 3",
+      "Viale Monza 25/B",
+      "Vicolo dell'Orto 4",
+    ]);
+  });
+  it("leaves counts, rooms and street names without a number alone", async () => {
+    const t = "12 of 340 tests in room 4B; via email 12 times; Via email, 3 people; on Quarry Road; 3 big road trips";
+    expect(await spans(t, "ADDRESS")).toEqual([]);
+  });
   it("detects IP", async () => {
     expect(await spans("from 192.168.1.10 and 2001:db8::1 ok", "IP")).toEqual(["192.168.1.10", "2001:db8::1"]);
   });
