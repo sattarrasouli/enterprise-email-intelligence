@@ -47,6 +47,9 @@ function quoteDetector(name: string, items: [quote: string, type: Detection["typ
   };
 }
 
+/** Finds nothing; isolates header matching and the tripwire. */
+const none: Detector = { name: "none", detect: () => Promise.resolve([]) };
+
 const pattern = () => createPatternDetector({ defaultPhoneCountry: "IT" });
 
 function allText(r: Awaited<ReturnType<ReturnType<typeof createSanitizer>["sanitize"]>>): string {
@@ -154,19 +157,43 @@ describe("sanitizer", () => {
     expect(r).toEqual({ ok: false, reason: "detector_failed", detail: "bad" });
   });
 
+  it("refuses to build without detectors or with a malformed entry", () => {
+    expect(() => createSanitizer([], OPTS)).toThrow();
+    for (const bad of [null, undefined, {}, { name: "x" }, { name: 1, detect: () => Promise.resolve([]) }]) {
+      expect(() => createSanitizer([pattern(), bad as unknown as Detector], OPTS)).toThrow();
+    }
+  });
+
+  it("returns invalid_input with only a field path for a malformed email", async () => {
+    const s = createSanitizer([pattern()], OPTS);
+    const bad = { ...email({ text: "secret mario.verdi@example.it" }), receivedAt: "yesterday" };
+    const r = await s.sanitize(bad, new ThreadTokens());
+    expect(r).toEqual({ ok: false, reason: "invalid_input", detail: "receivedAt" });
+    const noText = { ...email(), text: undefined } as unknown as RawEmail;
+    expect(await s.sanitize(noText, new ThreadTokens())).toMatchObject({ ok: false, reason: "invalid_input" });
+  });
+
+  it("fails closed when any one of several detectors fails, wherever it sits", async () => {
+    const boom: Detector = { name: "boom", detect: () => Promise.reject(new Error("x")) };
+    for (const list of [[boom, pattern()], [pattern(), boom], [pattern(), pattern(), boom]]) {
+      const r = await createSanitizer(list, OPTS).sanitize(email({ text: "Mario" }), new ThreadTokens());
+      expect(r).toEqual({ ok: false, reason: "detector_failed", detail: "boom" });
+    }
+  });
+
   it("fires the tripwire on a leftover email and leaves tokens unchanged", async () => {
     const tokens = new ThreadTokens();
     tokens.tokenFor("PERSON", "Existing Person");
     const before = tokens.entries();
     const e = email({ from: { name: "Marco Rossi", email: "marco@x.it" }, text: "write to a@b.it, Marco Rossi" });
-    const r = await createSanitizer([], OPTS).sanitize(e, tokens);
+    const r = await createSanitizer([none], OPTS).sanitize(e, tokens);
     expect(r).toEqual({ ok: false, reason: "tripwire", detail: "EMAIL" });
     expect(r).not.toHaveProperty("email");
     expect(tokens.entries()).toEqual(before);
   });
 
   it("does not let bracketed original text hide a leak from the tripwire", async () => {
-    const r = await createSanitizer([], OPTS).sanitize(email({ text: "see [a@b.it]" }), new ThreadTokens());
+    const r = await createSanitizer([none], OPTS).sanitize(email({ text: "see [a@b.it]" }), new ThreadTokens());
     expect(r).toEqual({ ok: false, reason: "tripwire", detail: "EMAIL" });
   });
 
@@ -174,7 +201,7 @@ describe("sanitizer", () => {
     const tokens = new ThreadTokens();
     tokens.tokenFor("PERSON", "Existing Person");
     const e = email({ from: { name: "Marco Rossi", email: "marco@x.it" }, text: "Ciao Marco Rossi" });
-    const r = await createSanitizer([], OPTS).sanitize(e, tokens);
+    const r = await createSanitizer([none], OPTS).sanitize(e, tokens);
     expect(r.ok && r.email.from.display).toBe("[PERSON_2] <[EMAIL_1]>");
     expect(r.ok && r.email.text).toBe("Ciao [PERSON_2]");
     expect(tokens.entries().map((x) => x.token)).toEqual(["[PERSON_1]", "[PERSON_2]", "[EMAIL_1]"]);
@@ -191,7 +218,7 @@ describe("sanitizer", () => {
 
   it("marks org-domain addresses internal with a lower-cased domain", async () => {
     const e = email({ from: { email: "x@ACME.com" }, to: [{ name: "Bob Smith", email: "bob@other.io" }] });
-    const r = await createSanitizer([], OPTS).sanitize(e, new ThreadTokens());
+    const r = await createSanitizer([none], OPTS).sanitize(e, new ThreadTokens());
     if (!r.ok) throw new Error(r.reason);
     expect(r.email.from).toEqual({ display: "[EMAIL_1]", domain: "acme.com", internal: true });
     expect(r.email.to).toEqual([{ display: "[PERSON_1] <[EMAIL_2]>", domain: "other.io", internal: false }]);
@@ -216,20 +243,20 @@ describe("sanitizer", () => {
       to: [{ name: "Al", email: "al@y.io" }],
       text: "Annual report from ann, Al and ANN@X.IO",
     });
-    const r = await createSanitizer([], OPTS).sanitize(e, new ThreadTokens());
+    const r = await createSanitizer([none], OPTS).sanitize(e, new ThreadTokens());
     if (!r.ok) throw new Error(r.reason);
     expect(r.email.text).toBe("Annual report from [PERSON_3], Al and [EMAIL_1]");
   });
 
   it("matches a header name across a line break", async () => {
     const e = email({ from: { name: "Marco Rossi", email: "m@x.it" }, text: "Best,\nMarco\nRossi" });
-    const r = await createSanitizer([], OPTS).sanitize(e, new ThreadTokens());
+    const r = await createSanitizer([none], OPTS).sanitize(e, new ThreadTokens());
     expect(r.ok && r.email.text).toBe("Best,\n[PERSON_1]");
   });
 
   it("splits subject and text at the separator even when the subject has blank lines", async () => {
     const e = email({ from: { name: "Marco Rossi", email: "m@x.it" }, subject: "Re:\n\nMarco Rossi", text: "Body\n\nmore" });
-    const r = await createSanitizer([], OPTS).sanitize(e, new ThreadTokens());
+    const r = await createSanitizer([none], OPTS).sanitize(e, new ThreadTokens());
     if (!r.ok) throw new Error(r.reason);
     expect(r.email.subject).toBe("Re:\n\n[PERSON_1]");
     expect(r.email.text).toBe("Body\n\nmore");
@@ -267,6 +294,6 @@ describe("sanitizer", () => {
   });
 
   it("rejects an unsupported phone country at creation", () => {
-    expect(() => createSanitizer([], { ...OPTS, defaultPhoneCountry: "XX" })).toThrow();
+    expect(() => createSanitizer([none], { ...OPTS, defaultPhoneCountry: "XX" })).toThrow();
   });
 });

@@ -3,6 +3,7 @@ import {
   ENTITY_TYPES,
   type Address,
   type Detection,
+  RawEmailSchema,
   type RawEmail,
   type SanitizedAddress,
   type SanitizedEmail,
@@ -29,8 +30,8 @@ export type SanitizerOptions = z.infer<typeof OptionsSchema>;
 
 export type SanitizeResult =
   | { ok: true; email: SanitizedEmail; detections: Detection[] }
-  /** `detail` is the detector name or the matched entity type, never a value. */
-  | { ok: false; reason: "detector_failed" | "detector_timeout" | "tripwire"; detail: string };
+  /** `detail` is the detector name, the matched entity type or an input field path, never a value. */
+  | { ok: false; reason: "invalid_input" | "detector_failed" | "detector_timeout" | "tripwire"; detail: string };
 
 export type Sanitizer = { sanitize(email: RawEmail, tokens: ThreadTokens): Promise<SanitizeResult> };
 
@@ -130,25 +131,49 @@ function commitTokens(target: ThreadTokens, draft: ThreadTokens): void {
   for (const e of draft.entries().slice(known)) target.tokenFor(e.type, e.value);
 }
 
-/** The only producer of SanitizedEmail. Fails closed on any detector error, timeout or tripwire hit. */
-export function createSanitizer(detectors: Detector[], options: SanitizerOptions): Sanitizer {
+function assertDetectors(detectors: readonly unknown[]): asserts detectors is readonly Detector[] {
+  if (!Array.isArray(detectors) || detectors.length === 0) throw new Error("createSanitizer needs at least one detector");
+  detectors.forEach((d: unknown, i) => {
+    const ok =
+      typeof d === "object" &&
+      d !== null &&
+      typeof (d as Partial<Detector>).name === "string" &&
+      typeof (d as Partial<Detector>).detect === "function";
+    if (!ok) throw new Error(`createSanitizer: detector at index ${i} is malformed`);
+  });
+}
+
+/** The only producer of SanitizedEmail. Fails closed on invalid input, any detector error or timeout, or a tripwire hit. */
+export function createSanitizer(detectorList: Detector[], options: SanitizerOptions): Sanitizer {
+  assertDetectors(detectorList);
+  const detectors = [...detectorList];
   const opts = OptionsSchema.parse(options);
   detectDirectPatterns("", opts.defaultPhoneCountry); // throws now on an unsupported country
   const allowlist = new Set(opts.allowlist.map(fold));
 
   return {
-    async sanitize(email, tokens) {
+    async sanitize(input, tokens) {
+      const parsed = RawEmailSchema.safeParse(input);
+      if (!parsed.success) {
+        return { ok: false, reason: "invalid_input", detail: parsed.error.issues[0]?.path.join(".") ?? "" };
+      }
+      const email = parsed.data;
       const combined = email.subject + SEPARATOR + email.text;
       const outcomes = await Promise.all(detectors.map((d) => runDetector(d, combined, opts.detectorTimeoutMs)));
-      const failed = detectors.find((_, i) => outcomes[i]?.kind === "failed");
-      if (failed) return { ok: false, reason: "detector_failed", detail: failed.name };
-      const timedOut = detectors.find((_, i) => outcomes[i]?.kind === "timeout");
-      if (timedOut) return { ok: false, reason: "detector_timeout", detail: timedOut.name };
+      const detectionLists: Detection[][] = [];
+      let timedOut: string | undefined;
+      for (const [i, outcome] of outcomes.entries()) {
+        const name = detectors[i]?.name ?? "";
+        if (outcome.kind === "failed") return { ok: false, reason: "detector_failed", detail: name };
+        if (outcome.kind === "timeout") timedOut ??= name;
+        else detectionLists.push(outcome.detections);
+      }
+      if (timedOut !== undefined) return { ok: false, reason: "detector_timeout", detail: timedOut };
 
       const participants = [email.from, ...email.to, ...email.cc];
       const found = [
         ...headerDetections(participants, combined),
-        ...outcomes.flatMap((o) => (o.kind === "ok" ? o.detections : [])),
+        ...detectionLists.flat(),
       ];
       const detections = mergeDetections(found.filter((d) => !allowlist.has(fold(combined.slice(d.start, d.end)))));
 
