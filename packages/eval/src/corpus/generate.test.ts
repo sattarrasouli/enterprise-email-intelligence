@@ -1,9 +1,9 @@
 import { RawEmailSchema, ENTITY_TYPES } from "@eei/core";
 import { describe, expect, it } from "vitest";
-import { generateCorpus } from "./generate.js";
+import { generateCorpus, generateCorpusDetailed, orderTemplates, templateSlots } from "./generate.js";
+import { makeRng } from "./rng.js";
 import { enTemplates } from "./templates/en.js";
 import { itTemplates } from "./templates/it.js";
-import { templateSlots } from "./generate.js";
 
 const opts = { seed: 1, perLang: 50, langs: ["en", "it"] as ("en" | "it")[] };
 
@@ -25,16 +25,27 @@ describe("generateCorpus", () => {
     expect(new Set(corpus.map((c) => c.id)).size).toBe(100);
   });
 
-  it("gold spans slice to the filled values and stay in bounds", () => {
-    for (const c of corpus) {
-      for (const g of c.gold) {
-        const field = g.field === "subject" ? c.raw.subject : c.raw.text;
+  it("gold spans slice exactly to the filled values and stay in bounds", () => {
+    const detailed = generateCorpusDetailed(opts);
+    expect(detailed.map((d) => d.email)).toEqual(corpus);
+    for (const { email, values } of detailed) {
+      expect(values).toHaveLength(email.gold.length);
+      email.gold.forEach((g, i) => {
+        const field = g.field === "subject" ? email.raw.subject : email.raw.text;
         expect(g.start).toBeGreaterThanOrEqual(0);
-        expect(g.end).toBeGreaterThan(g.start);
         expect(g.end).toBeLessThanOrEqual(field.length);
-        expect(field.slice(g.start, g.end).length).toBe(g.end - g.start);
+        expect(field.slice(g.start, g.end)).toBe(values[i]);
         expect(field).not.toContain("{{");
-      }
+      });
+    }
+  });
+
+  it("orders templates as a permutation, so all are used when perLang reaches the count", () => {
+    for (const ts of [enTemplates, itTemplates]) {
+      const ordered = orderTemplates(ts, makeRng(9));
+      expect(ordered).toHaveLength(ts.length);
+      expect(new Set(ordered).size).toBe(ts.length);
+      expect(ordered.every((t) => ts.includes(t))).toBe(true);
     }
   });
 
@@ -51,9 +62,9 @@ describe("generateCorpus", () => {
         c.gold.filter((g) => g.type === type).map((g) => (g.field === "subject" ? c.raw.subject : c.raw.text).slice(g.start, g.end)),
       );
     for (const x of v("EMAIL")) expect(x).toMatch(/@/);
-    for (const x of v("IBAN")) expect(x).toMatch(/^[A-Z]{2}\d{2}/);
+    for (const x of v("IBAN")) expect(x).toMatch(/^[A-Za-z]{2}\d{2}/);
     for (const x of v("IBAN")) {
-      const c = x.replace(/ /g, "");
+      const c = x.replace(/ /g, "").toUpperCase();
       const n = (c.slice(4) + c.slice(0, 4)).replace(/[A-Z]/g, (ch) => String(ch.charCodeAt(0) - 55));
       expect(BigInt(n) % 97n).toBe(1n);
     }
@@ -64,7 +75,7 @@ describe("generateCorpus", () => {
         return a + (k > 9 ? k - 9 : k);
       }, 0);
       expect(sum % 10).toBe(0);
-      expect(d).toMatch(/^(4111|5555)/);
+      expect(d).toMatch(/^(4111|5555|34|37)/);
     }
     for (const x of v("IP")) expect(x).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
   });

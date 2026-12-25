@@ -1,4 +1,4 @@
-import { classOf, type PiiClass } from "@eei/core";
+import { classOf, type EntityType, type PiiClass } from "@eei/core";
 import type { SanitizeResult } from "@eei/pii";
 import type { CorpusEmail, GoldSpan, Lang } from "./corpus/schema.js";
 
@@ -13,14 +13,47 @@ const LANGS: Lang[] = ["en", "it"];
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Case-insensitive; values under 3 chars must match on word boundaries to avoid false "leaks". */
-function leaks(value: string, haystacks: string[]): boolean {
+const DIGIT_RUN = 6;
+const DIGIT_TYPES = new Set<EntityType>(["IBAN", "CARD", "PHONE", "ACCOUNT", "GOV_ID"]);
+
+function wordMatch(value: string, haystacks: string[]): boolean {
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(value)}(?![\\p{L}\\p{N}])`, "iu");
+  return haystacks.some((h) => re.test(h));
+}
+
+/** Whole-value rule: case-insensitive substring; values under 3 chars must match on word boundaries. */
+function wholeLeak(value: string, haystacks: string[]): boolean {
   if (value.length >= 3) {
     const v = value.toLowerCase();
     return haystacks.some((h) => h.toLowerCase().includes(v));
   }
-  const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(value)}(?![\\p{L}\\p{N}])`, "iu");
-  return haystacks.some((h) => re.test(h));
+  return wordMatch(value, haystacks);
+}
+
+/** A PERSON span leaks if any name part of 3+ characters survives. */
+function personLeak(value: string, haystacks: string[]): boolean {
+  const parts = value.split(/[\s-]+/).filter((p) => p.length >= 3);
+  if (parts.length === 0) return wholeLeak(value, haystacks);
+  return parts.some((p) => wordMatch(p, haystacks));
+}
+
+/** Digit-bearing spans leak if any run of 6+ of their digits survives in the digit-only projection. */
+function digitLeak(value: string, haystacks: string[]): boolean {
+  if (wholeLeak(value, haystacks)) return true;
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < DIGIT_RUN) return false;
+  const projections = haystacks.map((h) => h.replace(/\D/g, ""));
+  for (let i = 0; i + DIGIT_RUN <= digits.length; i++) {
+    const run = digits.slice(i, i + DIGIT_RUN);
+    if (projections.some((p) => p.includes(run))) return true;
+  }
+  return false;
+}
+
+function leaks(type: EntityType, value: string, haystacks: string[]): boolean {
+  if (type === "PERSON") return personLeak(value, haystacks);
+  if (DIGIT_TYPES.has(type)) return digitLeak(value, haystacks);
+  return wholeLeak(value, haystacks);
 }
 
 function goldValue(email: CorpusEmail, g: GoldSpan): string {
@@ -47,7 +80,7 @@ export function scorePii(items: { email: CorpusEmail; result: SanitizeResult }[]
       if (cls === null) continue;
       const t = recall[lang][cls];
       t.n++;
-      if (!result.ok || !leaks(goldValue(email, g), haystacks)) t.caught++;
+      if (!result.ok || !leaks(g.type, goldValue(email, g), haystacks)) t.caught++;
     }
     if (result.ok) {
       const spans = email.gold.map((g) => {

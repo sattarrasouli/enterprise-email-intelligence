@@ -42,6 +42,22 @@ describe("scorePii", () => {
     expect(s.en.direct.recall).toBe(1);
   });
 
+  it("counts half-masked person names as a leak", () => {
+    const e = email("en", "Aldous Harrowgate", [{ field: "body", start: 0, end: 17, type: "PERSON" }]);
+    const s = scorePii([{ email: e, result: ok("Hello", "[PERSON_1] Harrowgate") }]);
+    expect(s.en.direct.recall).toBe(0);
+    const masked = scorePii([{ email: e, result: ok("Hello", "[PERSON_1] and [PERSON_2]") }]);
+    expect(masked.en.direct.recall).toBe(1);
+  });
+
+  it("counts an IBAN with only the prefix masked as a leak", () => {
+    const iban = "DE89370400440532013000";
+    const e = email("en", iban, [{ field: "body", start: 0, end: iban.length, type: "IBAN" }]);
+    expect(scorePii([{ email: e, result: ok("Hello", "[IBAN_1]0440532013000") }]).en.direct.recall).toBe(0);
+    expect(scorePii([{ email: e, result: ok("Hello", "DE89 3704 0044 0532 0130 00") }]).en.direct.recall).toBe(0);
+    expect(scorePii([{ email: e, result: ok("Hello", "[IBAN_1]") }]).en.direct.recall).toBe(1);
+  });
+
   it("treats ok:false as caught and tallies failedClosed", () => {
     const e = email("it", "Anna Rossi", [{ field: "body", start: 0, end: 10, type: "PERSON" }]);
     const s = scorePii([{ email: e, result: { ok: false, reason: "tripwire", detail: "PERSON" } }]);

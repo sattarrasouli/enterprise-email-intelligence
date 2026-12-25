@@ -1,6 +1,6 @@
 import { ENTITY_TYPES, RawEmailSchema, type EntityType } from "@eei/core";
 import { z } from "zod";
-import { emailFor, fillEntity, person, type Person } from "./fillers.js";
+import { emailFor, fillDobPhrase, fillEntity, fillEvent, person, type Person } from "./fillers.js";
 import { makeRng, type Rng } from "./rng.js";
 import type { CorpusEmail, EmailTemplate, GoldSpan, Lang } from "./schema.js";
 import { enTemplates } from "./templates/en.js";
@@ -29,6 +29,12 @@ function slotValue(slot: string, rng: Rng, lang: Lang, h: Header): { value: stri
     case "TO_NAME": return { value: h.to.full, type: "PERSON" };
     case "FROM_EMAIL": return { value: h.fromEmail, type: "EMAIL" };
     case "TO_EMAIL": return { value: h.toEmail, type: "EMAIL" };
+    case "FROM_FIRST": return { value: h.from.first, type: "PERSON" };
+    case "TO_FIRST": return { value: h.to.first, type: "PERSON" };
+    case "FIRST": return { value: person(rng, lang).first, type: "PERSON" };
+    case "HEALTH_EVENT": return { value: fillEvent(rng, lang, "HEALTH_EVENT"), type: "HEALTH" };
+    case "RELIGION_EVENT": return { value: fillEvent(rng, lang, "RELIGION_EVENT"), type: "RELIGION" };
+    case "DOB_PHRASE": return { value: fillDobPhrase(rng, lang), type: "DATE_OF_BIRTH" };
     case "AGE_PHRASE": return { value: fillEntity(rng, lang, "AGE"), type: "AGE" };
     default:
       if (!ENTITY_SET.has(slot)) throw new Error(`unknown template slot: ${slot}`);
@@ -40,22 +46,55 @@ function fill(template: string, field: GoldSpan["field"], rng: Rng, lang: Lang, 
   let out = "";
   let last = 0;
   const gold: GoldSpan[] = [];
+  const values: string[] = [];
   for (const m of template.matchAll(SLOT_RE)) {
     out += template.slice(last, m.index);
     const { value, type } = slotValue(m[1] ?? "", rng, lang, h);
     gold.push({ field, start: out.length, end: out.length + value.length, type });
     out += value;
+    values.push(value);
     last = m.index + m[0].length;
   }
-  return { text: out + template.slice(last), gold };
+  return { text: out + template.slice(last), gold, values };
 }
 
-export function generateCorpus(opts: { seed: number; perLang: number; langs: Lang[] }): CorpusEmail[] {
+function shuffled<T>(items: readonly T[], rng: Rng): T[] {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    [a[i], a[j]] = [a[j] as T, a[i] as T];
+  }
+  return a;
+}
+
+/**
+ * Seeded shuffle, then templates that add a not-yet-covered entity type are moved to the front,
+ * so even a small perLang exercises every type. The result is a permutation of the input.
+ */
+export function orderTemplates(templates: readonly EmailTemplate[], rng: Rng): EmailTemplate[] {
+  const pool = shuffled(templates, rng);
+  const covered = new Set<string>();
+  const front: EmailTemplate[] = [];
+  for (;;) {
+    const i = pool.findIndex((t) => templateSlots(t).some((s) => !covered.has(s)));
+    if (i < 0) break;
+    const [t] = pool.splice(i, 1);
+    if (!t) break;
+    templateSlots(t).forEach((s) => covered.add(s));
+    front.push(t);
+  }
+  return [...front, ...pool];
+}
+
+export type GenerateOptions = { seed: number; perLang: number; langs: Lang[] };
+
+/** Same as generateCorpus, but also returns the filled value of every gold span (aligned with `gold`). */
+export function generateCorpusDetailed(opts: GenerateOptions): { email: CorpusEmail; values: string[] }[] {
   const o = OptionsSchema.parse(opts);
   const rng = makeRng(o.seed);
-  const out: CorpusEmail[] = [];
+  const out: { email: CorpusEmail; values: string[] }[] = [];
   for (const lang of o.langs) {
-    const templates = TEMPLATES[lang];
+    const templates = orderTemplates(TEMPLATES[lang], rng);
     for (let i = 0; i < o.perLang; i++) {
       const template = templates[i % templates.length];
       if (!template) throw new Error("no templates");
@@ -78,8 +117,15 @@ export function generateCorpus(opts: { seed: number; perLang: number; langs: Lan
         receivedAt,
         labels: ["INBOX"],
       });
-      out.push({ id, lang, raw, gold: [...subject.gold, ...body.gold] });
+      out.push({
+        email: { id, lang, raw, gold: [...subject.gold, ...body.gold] },
+        values: [...subject.values, ...body.values],
+      });
     }
   }
   return out;
+}
+
+export function generateCorpus(opts: GenerateOptions): CorpusEmail[] {
+  return generateCorpusDetailed(opts).map((x) => x.email);
 }

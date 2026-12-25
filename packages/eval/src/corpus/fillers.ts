@@ -22,8 +22,20 @@ export function person(rng: Rng, lang: Lang): Person {
   return { first: f, last: l, full: `${f} ${l}` };
 }
 
+const MAIL_DOMAINS = ["fakemail.example", "webmail-demo.example", "inbox-test.example"];
+
+/** Corporate-style, webmail-style, plus-addressed and numeric handles, all on fictional .example domains. */
 export function emailFor(rng: Rng, p: Person): string {
-  return `${FOLD(p.first)}.${FOLD(p.last)}@${rng.pick(DOMAINS)}`;
+  const f = FOLD(p.first);
+  const l = FOLD(p.last);
+  switch (rng.int(0, 5)) {
+    case 0: return `${f}.${l}@${rng.pick(DOMAINS)}`;
+    case 1: return `${f}${l}${rng.int(1, 99)}@${rng.pick(MAIL_DOMAINS)}`;
+    case 2: return `${f.slice(0, 1)}${l}@${rng.pick(DOMAINS)}`;
+    case 3: return `${f}.${l}+${rng.pick(["news", "bills", "work"])}@${rng.pick(MAIL_DOMAINS)}`;
+    case 4: return `user${digits(rng, 7)}@${rng.pick(MAIL_DOMAINS)}`;
+    default: return `${f}_${l}@${rng.pick(MAIL_DOMAINS)}`;
+  }
 }
 
 /** French RIB key: 97 - (89*bank + 15*branch + 3*account) mod 97, so the BBAN passes national validation too. */
@@ -35,15 +47,39 @@ function frBban(rng: Rng): string {
   return `${bank}${branch}${account}${String(key).padStart(2, "0")}`;
 }
 
+/** Spanish CCC control digits, so the BBAN passes national validation too. */
+function esBban(rng: Rng): string {
+  const bankBranch = digits(rng, 8);
+  const account = digits(rng, 10);
+  const dc = (num: string, weights: number[]) => {
+    const sum = [...num].reduce((a, ch, i) => a + Number(ch) * (weights[i] ?? 0), 0);
+    const r = 11 - (sum % 11);
+    return r === 11 ? 0 : r === 10 ? 1 : r;
+  };
+  const d1 = dc(`00${bankBranch}`, [1, 2, 4, 8, 5, 10, 9, 7, 3, 6]);
+  const d2 = dc(account, [1, 2, 4, 8, 5, 10, 9, 7, 3, 6]);
+  return `${bankBranch}${d1}${d2}${account}`;
+}
+
 /** ISO 7064 mod-97-10 check digits, so the IBAN is structurally valid but belongs to nobody. */
 export function makeIban(rng: Rng): string {
-  const country = rng.pick(["IT", "DE", "FR"] as const);
-  const bban =
-    country === "IT" ? letters(rng, 1) + digits(rng, 22) : country === "DE" ? digits(rng, 18) : frBban(rng);
+  const country = rng.pick(["IT", "DE", "FR", "ES", "NL"] as const);
+  const bban = {
+    IT: () => letters(rng, 1) + digits(rng, 22),
+    DE: () => digits(rng, 18),
+    FR: () => frBban(rng),
+    ES: () => esBban(rng),
+    NL: () => letters(rng, 4) + digits(rng, 10),
+  }[country]();
   const numeric = (bban + country + "00").replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
   const check = String(98 - Number(BigInt(numeric) % 97n)).padStart(2, "0");
   const iban = `${country}${check}${bban}`;
-  return rng.int(0, 1) === 0 ? iban : (iban.match(/.{1,4}/g) ?? [iban]).join(" ");
+  switch (rng.int(0, 3)) {
+    case 0: return iban;
+    case 1: return (iban.match(/.{1,4}/g) ?? [iban]).join(" ");
+    case 2: return iban.toLowerCase();
+    default: return (iban.toLowerCase().match(/.{1,4}/g) ?? [iban]).join(" ");
+  }
 }
 
 export function luhnCheckDigit(partial: string): number {
@@ -60,23 +96,43 @@ export function luhnCheckDigit(partial: string): number {
 }
 
 export function makeCard(rng: Rng): string {
-  const partial = rng.pick(["4111", "5555"]) + digits(rng, 11);
+  const amex = rng.int(0, 4) === 0;
+  const partial = amex ? rng.pick(["34", "37"]) + digits(rng, 12) : rng.pick(["4111", "5555"]) + digits(rng, 11);
   const card = partial + String(luhnCheckDigit(partial));
-  return (card.match(/.{4}/g) ?? [card]).join(rng.pick([" ", "-"]));
+  if (rng.int(0, 2) === 0) return card;
+  const groups = amex ? [card.slice(0, 4), card.slice(4, 10), card.slice(10)] : (card.match(/.{4}/g) ?? [card]);
+  return groups.join(rng.pick([" ", "-"]));
 }
 
 function makePhone(rng: Rng, lang: Lang): string {
   const country = rng.pick(["IT", "GB", "US"] as const);
   const n = getExampleNumber(country as CountryCode, examples);
   if (!n) throw new Error("no example number");
-  const home = lang === "it" ? "IT" : "GB";
-  return country === home && rng.int(0, 1) === 0 ? n.formatNational() : n.formatInternational();
+  const national = n.formatNational();
+  const [head = "", ...rest] = national.split(" ");
+  switch (rng.int(0, 5)) {
+    case 0: return n.formatInternational();
+    case 1: return n.format("E.164");
+    case 2: return n.formatInternational().replace(/ /g, ".");
+    case 3: return national.startsWith("(") ? national : `(${head}) ${rest.join(" ")}`.trim();
+    case 4: return national.replace(/[ ()-]/g, "");
+    default: return lang === "it" && country === "IT" ? national : n.formatInternational();
+  }
 }
 
 function makeGovId(rng: Rng, lang: Lang): string {
-  if (lang === "en") return `9${digits(rng, 2)}-${digits(rng, 2)}-${digits(rng, 4)}`;
+  if (lang === "en") {
+    let area = rng.int(100, 665);
+    if (area === 666) area = 667;
+    return `${area}-${String(rng.int(1, 99)).padStart(2, "0")}-${String(rng.int(1, 9999)).padStart(4, "0")}`;
+  }
   const month = rng.pick([..."ABCDEHLMPRST"]);
-  return `${letters(rng, 6)}${digits(rng, 2)}${month}${digits(rng, 2)}${letters(rng, 1)}${digits(rng, 3)}${letters(rng, 1)}`;
+  const cf = `${letters(rng, 6)}${digits(rng, 2)}${month}${digits(rng, 2)}${letters(rng, 1)}${digits(rng, 3)}${letters(rng, 1)}`;
+  switch (rng.int(0, 2)) {
+    case 0: return cf;
+    case 1: return cf.toLowerCase();
+    default: return `${cf.slice(0, 6)} ${cf.slice(6, 11)} ${cf.slice(11)}`;
+  }
 }
 
 const MONTHS = {
@@ -89,8 +145,18 @@ function makeDob(rng: Rng, lang: Lang): string {
   const m = rng.int(1, 12);
   const d = rng.int(1, 28);
   const pad = (n: number) => String(n).padStart(2, "0");
-  if (rng.int(0, 1) === 0) return `${d} ${MONTHS[lang][m - 1]} ${y}`;
-  return lang === "en" ? `${pad(m)}/${pad(d)}/${y}` : `${pad(d)}/${pad(m)}/${y}`;
+  switch (rng.int(0, 3)) {
+    case 0: return `${d} ${MONTHS[lang][m - 1]} ${y}`;
+    case 1: return `${y}-${pad(m)}-${pad(d)}`;
+    case 2: return lang === "en" ? `${MONTHS.en[m - 1]} ${d}, ${y}` : `${d}/${m}/${y}`;
+    default: return lang === "en" ? `${pad(m)}/${pad(d)}/${y}` : `${pad(d)}/${pad(m)}/${y}`;
+  }
+}
+
+/** Self-contained phrase, e.g. "born in 1980". */
+function makeDobPhrase(rng: Rng, lang: Lang): string {
+  const y = rng.int(1950, 2002);
+  return lang === "en" ? `born in ${y}` : `nato nel ${y}`;
 }
 
 function makeAge(rng: Rng, lang: Lang): string {
@@ -105,9 +171,18 @@ function makeAddress(rng: Rng, lang: Lang): string {
   return lang === "en" ? `${n} ${street}` : `${street} ${n}`;
 }
 
-function makeUrl(rng: Rng): string {
-  const host = rng.pick(["portal", "docs", "billing"]);
-  return `https://${host}.${rng.pick(DOMAINS)}/r/${digits(rng, 5)}?ref=${letters(rng, 6).toLowerCase()}${digits(rng, 3)}`;
+/** Personal links only: generic company links are not PII by design. */
+function makeUrl(rng: Rng, p: Person): string {
+  const host = rng.pick(["portal", "docs", "billing", "cal", "profile"]);
+  const base = `https://${host}.${rng.pick(DOMAINS)}`;
+  const f = FOLD(p.first);
+  const l = FOLD(p.last);
+  switch (rng.int(0, 3)) {
+    case 0: return `${base}/r/${digits(rng, 5)}?ref=${letters(rng, 6).toLowerCase()}${digits(rng, 3)}`;
+    case 1: return `${base}/u/${f}.${l}`;
+    case 2: return `${base}/book/${f}-${l.slice(0, 1)}`;
+    default: return `${base}/members/${f}${l}${rng.int(1, 99)}`;
+  }
 }
 
 function makeIp(rng: Rng): string {
@@ -137,7 +212,7 @@ export function fillEntity(rng: Rng, lang: Lang, type: EntityType): string {
     case "GOV_ID": return makeGovId(rng, lang);
     case "ACCOUNT": return `ACC-${digits(rng, 8)}`;
     case "IP": return makeIp(rng);
-    case "URL": return makeUrl(rng);
+    case "URL": return makeUrl(rng, person(rng, lang));
     case "DATE_OF_BIRTH": return makeDob(rng, lang);
     case "LOCATION": return makeLocation(rng, lang);
     case "AGE": return makeAge(rng, lang);
@@ -146,4 +221,12 @@ export function fillEntity(rng: Rng, lang: Lang, type: EntityType): string {
       return rng.pick(PHRASES[lang][type as (typeof PHRASE_TYPES)[number]]);
     }
   }
+}
+
+export function fillDobPhrase(rng: Rng, lang: Lang): string {
+  return makeDobPhrase(rng, lang);
+}
+
+export function fillEvent(rng: Rng, lang: Lang, kind: "HEALTH_EVENT" | "RELIGION_EVENT"): string {
+  return rng.pick(PHRASES[lang][kind]);
 }
