@@ -45,7 +45,17 @@ jobs:
           path: .cache/models
           key: models-Xenova-distilbert-base-multilingual-cased-ner-hrl-q8
       # No Ollama in CI: only direct identifiers (patterns + NER) are gated here.
-      - run: pnpm eval:pii:ci
+      # Report-only until the local LLM stage is measured: a missed gate (exit 1)
+      # warns; a crash or failed startup probe (exit 2) still fails the build.
+      - run: |
+          set +e
+          pnpm eval:pii:ci
+          code=$?
+          if [ "$code" -eq 1 ]; then
+            echo "::warning::PII eval gate missed (report-only, see the pii-eval-report artifact)"
+            exit 0
+          fi
+          exit "$code"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

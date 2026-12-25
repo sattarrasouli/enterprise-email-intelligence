@@ -101,7 +101,9 @@ patterns + NER, direct identifiers only. Targets: direct recall ≥ 0.99, precis
 ≥ 0.85, no detector errors, tripwires ≤ 1% per language. Values are truncated to
 three decimals.
 
-**CI gate** (`pnpm eval:pii:ci`: seed 1, 40 emails per language). Exit 1:
+**CI gate** (`pnpm eval:pii:ci`: seed 1, 40 emails per language). Exit 1. In CI
+this is report-only for now: a missed gate shows as a warning, while a crash or a
+failed startup probe (exit 2) still fails the build.
 
 ```
 en  direct  1.000 (n=121)
