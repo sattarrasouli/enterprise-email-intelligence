@@ -123,11 +123,31 @@ function ips(text: string): Detection[] {
   return out;
 }
 
-function urlsWithQuery(text: string): Detection[] {
+/** First path segments that put a person's handle in the next segment: `/in/<handle>`, `/u/<handle>`, `/book/<handle>`. */
+const PROFILE_SEGMENTS = new Set([
+  "u", "user", "users", "member", "members", "profile", "profiles", "people", "person",
+  "staff", "author", "authors", "in", "book", "booking", "bookings",
+]);
+
+/** A URL is personal when it carries a query string, a `~user` or `@handle` segment, or a handle under a profile segment. */
+function isPersonalUrl(url: string): boolean {
+  if (/\?[^\s#]/.test(url)) return true;
+  let segments: string[];
+  try {
+    segments = new URL(url).pathname.split("/").filter((p) => p.length > 0);
+  } catch {
+    return false;
+  }
+  if (segments.some((p) => /^[~@]./.test(p))) return true;
+  const [first, second] = segments;
+  return first !== undefined && second !== undefined && PROFILE_SEGMENTS.has(first.toLowerCase());
+}
+
+function personalUrls(text: string): Detection[] {
   const out: Detection[] = [];
   for (const m of matches(URL_RE, text)) {
     const trimmed = m.value.replace(/[.,;:!?)]+$/, "");
-    if (/\?[^\s#]/.test(trimmed)) out.push(hit(m.start, m.start + trimmed.length, "URL"));
+    if (isPersonalUrl(trimmed)) out.push(hit(m.start, m.start + trimmed.length, "URL"));
   }
   return out;
 }
@@ -146,7 +166,7 @@ export function detectDirectPatterns(text: string, defaultPhoneCountry: string):
     ...cards(text),
     ...ips(text),
     ...accounts(text),
-    ...urlsWithQuery(text),
+    ...personalUrls(text),
     ...simple(text, CODICE_FISCALE_RE, "GOV_ID"),
     ...simple(text, SSN_RE, "GOV_ID"),
   ];

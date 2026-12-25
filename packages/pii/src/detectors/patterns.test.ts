@@ -86,9 +86,31 @@ describe("pattern detector", () => {
   it("detects IP", async () => {
     expect(await spans("from 192.168.1.10 and 2001:db8::1 ok", "IP")).toEqual(["192.168.1.10", "2001:db8::1"]);
   });
-  it("detects only URLs with a query string", async () => {
+  it("detects URLs with a query string, not plain company pages", async () => {
     expect(await spans("https://acme.com/pricing", "URL")).toEqual([]);
     expect(await spans("see https://x.com/r?token=abc.", "URL")).toEqual(["https://x.com/r?token=abc"]);
+  });
+  it("detects personal profile and booking URLs without a query string", async () => {
+    const t = [
+      "https://www.linkedin.com/in/mario-rossi-123/",
+      "https://medium.com/@anna.b",
+      "https://portal.acme.example/u/anna.bianchi.",
+      "https://site.example/members/jsmith13",
+      "https://outlook.example/book/AnnaBianchi",
+      "https://uni.example/~mrossi/cv.html",
+    ].join(" ");
+    expect(await spans(t, "URL")).toEqual([
+      "https://www.linkedin.com/in/mario-rossi-123/",
+      "https://medium.com/@anna.b",
+      "https://portal.acme.example/u/anna.bianchi",
+      "https://site.example/members/jsmith13",
+      "https://outlook.example/book/AnnaBianchi",
+      "https://uni.example/~mrossi/cv.html",
+    ]);
+  });
+  it("leaves company pages and bare profile sections alone", async () => {
+    const t = "https://acme.example/products/users https://acme.example/members https://acme.example/user/ https://acme.example/blog/in";
+    expect(await spans(t, "URL")).toEqual([]);
   });
   it("rejects with AbortError when already aborted", async () => {
     const c = new AbortController();
