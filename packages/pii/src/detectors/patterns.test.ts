@@ -17,6 +17,14 @@ describe("pattern detector", () => {
   it("detects PHONE", async () => {
     expect(await spans("call +39 347 123 4567", "PHONE")).toEqual(["+39 347 123 4567"]);
   });
+  it("detects UK and US national-format phones when the default country is IT", async () => {
+    expect(await spans("text me on 07400 123456 or 07400123456", "PHONE")).toEqual(["07400 123456", "07400123456"]);
+    expect(await spans("call (201) 555-0123 or 2015550123.", "PHONE")).toEqual(["(201) 555-0123", "2015550123"]);
+  });
+  it("does not read order, invoice or SKU numbers as fallback-country phones", async () => {
+    const t = "Order #48213907, SKU 7790-4412-0098, invoice 20241103-0042, release 2024.11.03";
+    expect(await spans(t, "PHONE")).toEqual([]);
+  });
   it("detects IBAN", async () => {
     expect(await spans("IBAN IT60 X054 2811 1010 0000 0123 456", "IBAN")).toEqual(["IT60 X054 2811 1010 0000 0123 456"]);
   });

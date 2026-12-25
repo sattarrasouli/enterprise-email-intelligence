@@ -68,8 +68,21 @@ function assertCountry(country: string): CountryCode {
   return country as CountryCode;
 }
 
+/**
+ * National formats tried after the default country: the main English-speaking markets, since mail is
+ * English or Italian. Countries whose national plan accepts bare 8-digit runs (e.g. DE, IE) are left
+ * out because they read order and invoice numbers as phones.
+ */
+const FALLBACK_PHONE_COUNTRIES: readonly CountryCode[] = ["GB", "US"];
+
 function phones(text: string, defaultCountry: CountryCode): Detection[] {
-  return findPhoneNumbersInText(text, { defaultCountry }).map((p) => hit(p.startsAt, p.endsAt, "PHONE"));
+  const out: Detection[] = [];
+  for (const country of [defaultCountry, ...FALLBACK_PHONE_COUNTRIES.filter((c) => c !== defaultCountry)]) {
+    for (const p of findPhoneNumbersInText(text, { defaultCountry: country })) {
+      if (!out.some((d) => p.startsAt < d.end && d.start < p.endsAt)) out.push(hit(p.startsAt, p.endsAt, "PHONE"));
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
 }
 
 function cards(text: string): Detection[] {
