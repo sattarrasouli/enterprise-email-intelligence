@@ -13,6 +13,11 @@ const IPV6_RE = /(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])/g
 const URL_RE = /\bhttps?:\/\/[^\s<>"'[\]]+/gi;
 const CODICE_FISCALE_RE = /\b[A-Z]{6}\d{2}[A-EHLMPR-T]\d{2}[A-Z]\d{3}[A-Z]\b/gi;
 const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
+/** Upper-case prefix, dash, 6+ digits: `ACC-36550882`, `CUST-0012345`. Five-digit ticket IDs stay out. */
+const PREFIXED_ID_RE = /\b[A-Z]{2,5}-\d{6,12}\b/g;
+/** A digit run (6+ digits, dashes allowed) right after an account keyword; order and invoice numbers stay out. */
+const KEYWORD_ACCOUNT_RE =
+  /\b(?:account|acct|customer|client|member|policy|conto|cliente|tessera|polizza)(?:\s+(?:number|no\.?|num\.?|nr\.?|n\.|id|numero))?\s*(?:is|è)?\s*[:#]?\s*(\d(?:-?\d){5,17})\b/dgi;
 const AGE_RES: RegExp[] = [
   /(\d{1,3})[\s-]*(?:years?|yrs?)[\s-]+old\b/gi,
   /\baged?\s+(\d{1,3})\b/gi,
@@ -99,6 +104,15 @@ function cards(text: string): Detection[] {
   return out;
 }
 
+function accounts(text: string): Detection[] {
+  const out = simple(text, PREFIXED_ID_RE, "ACCOUNT");
+  for (const m of text.matchAll(KEYWORD_ACCOUNT_RE)) {
+    const [start, end] = m.indices?.[1] ?? [0, 0];
+    if (end > start) out.push(hit(start, end, "ACCOUNT"));
+  }
+  return out;
+}
+
 function ips(text: string): Detection[] {
   const out: Detection[] = [];
   for (const m of matches(IPV4_RE, text)) out.push(hit(m.start, m.end, "IP"));
@@ -130,6 +144,7 @@ export function detectDirectPatterns(text: string, defaultPhoneCountry: string):
     ...ibans(text),
     ...cards(text),
     ...ips(text),
+    ...accounts(text),
     ...urlsWithQuery(text),
     ...simple(text, CODICE_FISCALE_RE, "GOV_ID"),
     ...simple(text, SSN_RE, "GOV_ID"),

@@ -25,6 +25,19 @@ describe("pattern detector", () => {
     const t = "Order #48213907, SKU 7790-4412-0098, invoice 20241103-0042, release 2024.11.03";
     expect(await spans(t, "PHONE")).toEqual([]);
   });
+  it("detects prefixed account and customer IDs", async () => {
+    expect(await spans("lock the account ACC-36550882 now", "ACCOUNT")).toEqual(["ACC-36550882"]);
+    expect(await spans("Riferimento: CUST-0012345.", "ACCOUNT")).toEqual(["CUST-0012345"]);
+  });
+  it("detects bare account numbers after an account keyword", async () => {
+    expect(await spans("My account number is 12345678.", "ACCOUNT")).toEqual(["12345678"]);
+    expect(await spans("customer no. 0044-1923-77 please", "ACCOUNT")).toEqual(["0044-1923-77"]);
+    expect(await spans("il numero di conto 98765432 e il codice cliente: 5550123", "ACCOUNT")).toEqual(["98765432", "5550123"]);
+  });
+  it("leaves tickets, orders, SKUs and short references alone", async () => {
+    const t = "Ticket INC-20931, Order #48213907, SKU 7790-4412-0098, build 4.2.17, account since 2019";
+    expect(await spans(t, "ACCOUNT")).toEqual([]);
+  });
   it("detects IBAN", async () => {
     expect(await spans("IBAN IT60 X054 2811 1010 0000 0123 456", "IBAN")).toEqual(["IT60 X054 2811 1010 0000 0123 456"]);
   });
