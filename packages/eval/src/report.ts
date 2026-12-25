@@ -30,7 +30,10 @@ const CLASS_WIDTH = Math.max(...ALL_CLASSES.map((c) => c.length));
 /** Three decimals, truncated: 0.9895 prints as 0.989, never as a passing 0.990. */
 const fmt = (x: number): string => (Math.floor(x * 1000 + 1e-9) / 1000).toFixed(3);
 
-/** One line per language and class (`en  direct  0.990 (n=120)`), then precision and failedClosed per language. */
+/**
+ * One line per language and class (`en  direct  0.990 (n=120)`), then precision and failedClosed, then
+ * failed-closed counts by reason, per language.
+ */
 export function formatTable(s: PiiScore, classes: PiiClass[] = ALL_CLASSES): string {
   const lines: string[] = [];
   for (const l of LANGS) {
@@ -40,6 +43,11 @@ export function formatTable(s: PiiScore, classes: PiiClass[] = ALL_CLASSES): str
       lines.push(`${l}  ${c.padEnd(CLASS_WIDTH)} ${fmt(recall)} (n=${n})`);
     }
     lines.push(`${l}  precision ${fmt(s[l].precision)}  failedClosed ${s[l].failedClosed}`);
+    const f = s[l].failures;
+    lines.push(
+      `${l}  failures  detector_failed ${f.detector_failed}  detector_timeout ${f.detector_timeout}  ` +
+        `invalid_input ${f.invalid_input}  tripwire ${f.tripwire}/${s[l].emails}`,
+    );
   }
   return lines.join("\n");
 }

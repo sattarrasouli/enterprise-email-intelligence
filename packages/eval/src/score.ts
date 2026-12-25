@@ -3,7 +3,17 @@ import type { SanitizeResult } from "@eei/pii";
 import type { CorpusEmail, GoldSpan, Lang } from "./corpus/schema.js";
 
 export type ClassScore = { recall: number; n: number };
-export type LangScore = Record<PiiClass, ClassScore> & { precision: number; failedClosed: number };
+export type FailReason = Extract<SanitizeResult, { ok: false }>["reason"];
+/**
+ * `failedClosed` is the sum of `failures`. A failed-closed email leaks nothing, so its gold spans count
+ * as caught; the gate (gate.ts) fails the run on detector errors and on too many tripwires instead.
+ */
+export type LangScore = Record<PiiClass, ClassScore> & {
+  precision: number;
+  emails: number;
+  failures: Record<FailReason, number>;
+  failedClosed: number;
+};
 export type PiiScore = Record<Lang, LangScore>;
 
 const CLASSES: PiiClass[] = ["direct", "quasi", "special"];
@@ -68,12 +78,17 @@ export function scorePii(items: { email: CorpusEmail; result: SanitizeResult }[]
     it: { direct: { caught: 0, n: 0 }, quasi: { caught: 0, n: 0 }, special: { caught: 0, n: 0 } },
   };
   const prec = { en: { hit: 0, total: 0 }, it: { hit: 0, total: 0 } };
-  const failed = { en: 0, it: 0 };
+  const noFailures = (): Record<FailReason, number> => ({
+    invalid_input: 0, detector_failed: 0, detector_timeout: 0, tripwire: 0,
+  });
+  const failures: Record<Lang, Record<FailReason, number>> = { en: noFailures(), it: noFailures() };
+  const emails = { en: 0, it: 0 };
 
   for (const { email, result } of items) {
     const { lang } = email;
     const shift = email.raw.subject.length + 2;
-    if (!result.ok) failed[lang]++;
+    emails[lang]++;
+    if (!result.ok) failures[lang][result.reason]++;
     const haystacks = result.ok ? [result.email.subject, result.email.text] : [];
     for (const g of email.gold) {
       const cls = classOf(g.type);
@@ -103,7 +118,9 @@ export function scorePii(items: { email: CorpusEmail; result: SanitizeResult }[]
     return {
       direct: r("direct"), quasi: r("quasi"), special: r("special"),
       precision: p.total === 0 ? 1 : p.hit / p.total,
-      failedClosed: failed[l],
+      emails: emails[l],
+      failures: failures[l],
+      failedClosed: Object.values(failures[l]).reduce((a, b) => a + b, 0),
     };
   };
   return { en: lang("en"), it: lang("it") };

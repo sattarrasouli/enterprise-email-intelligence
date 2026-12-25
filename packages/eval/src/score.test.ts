@@ -66,6 +66,21 @@ describe("scorePii", () => {
     expect(s.it.precision).toBe(1);
   });
 
+  it("counts emails and failures by reason per language", () => {
+    const e = email("en", "x", []);
+    const s = scorePii([
+      { email: e, result: { ok: false, reason: "detector_timeout", detail: "ner" } },
+      { email: e, result: { ok: false, reason: "detector_failed", detail: "ner" } },
+      { email: e, result: { ok: false, reason: "tripwire", detail: "EMAIL" } },
+      { email: e, result: ok("Hello", "x") },
+      { email: email("it", "x", []), result: { ok: false, reason: "invalid_input", detail: "receivedAt" } },
+    ]);
+    expect(s.en.emails).toBe(4);
+    expect(s.en.failures).toEqual({ invalid_input: 0, detector_failed: 1, detector_timeout: 1, tripwire: 1 });
+    expect(s.en.failedClosed).toBe(3);
+    expect(s.it.failures.invalid_input).toBe(1);
+  });
+
   it("computes precision over combined-text offsets", () => {
     const e = email("en", "Anna Rossi here", [{ field: "body", start: 0, end: 10, type: "PERSON" }]);
     const off = "Hello".length + 2;
@@ -84,7 +99,8 @@ describe("scorePii", () => {
 describe("meetsTargets", () => {
   const lang = (direct: number) => ({
     direct: { recall: direct, n: 10 }, quasi: { recall: 1, n: 10 }, special: { recall: 1, n: 10 },
-    precision: 1, failedClosed: 0,
+    precision: 1, failedClosed: 0, emails: 0,
+    failures: { invalid_input: 0, detector_failed: 0, detector_timeout: 0, tripwire: 0 },
   });
   it("fails naming it.direct when Italian direct recall is 0.98", () => {
     const s: PiiScore = { en: lang(1), it: lang(0.98) };

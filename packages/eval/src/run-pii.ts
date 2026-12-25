@@ -19,12 +19,12 @@ import { z } from "zod";
 import { generateCorpus } from "./corpus/generate.js";
 import type { CorpusEmail } from "./corpus/schema.js";
 import { buildReport, formatTable, reportFileName, type DetectorName, type EvalConfig } from "./report.js";
-import { meetsTargets, scorePii } from "./score.js";
+import { decideGate } from "./gate.js";
+import { scorePii } from "./score.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const REPORTS_DIR = fileURLToPath(new URL("../reports/", import.meta.url));
 const DEFAULT_PHONE_COUNTRY = "IT";
-const DETECTOR_TIMEOUT_MS = 20000;
 /** Synthetic probe text; it is never logged. */
 const PROBE = "Please call Mario Rossi in Milano at +39 02 1234 5678.";
 
@@ -47,6 +47,7 @@ const ArgsSchema = z.object({
 const EnvSchema = z.object({
   PII_LEVEL: z.enum(["standard", "strict"]).default("standard"),
   EEI_MODEL_CACHE: z.string().min(1).optional(),
+  PII_DETECTOR_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
 });
 
 function parseCli(argv: string[]) {
@@ -105,11 +106,20 @@ function buildDetectors(names: DetectorName[], modelCache: string | undefined) {
   return { detectors, llm };
 }
 
+/** Rejects with a TimeoutError once `signal` fires, even if the detector ignores it. */
+function withTimeout<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  const timedOut = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(new DOMException("probe timed out", "TimeoutError")), { once: true });
+  });
+  return Promise.race([work, timedOut]);
+}
+
 /** Runs every detector once outside the sanitizer, so a broken model aborts the run instead of failing every email closed. */
-async function probe(detectors: Detector[], llm: { id: string; baseURL: string } | null): Promise<void> {
+async function probe(detectors: Detector[], llm: { id: string; baseURL: string } | null, timeoutMs: number): Promise<void> {
   for (const d of detectors) {
     try {
-      await d.detect(PROBE, new AbortController().signal);
+      const signal = AbortSignal.timeout(timeoutMs);
+      await withTimeout(d.detect(PROBE, signal), signal);
     } catch (err) {
       const kind = err instanceof Error ? err.name : typeof err;
       const hint =
@@ -126,11 +136,11 @@ async function probe(detectors: Detector[], llm: { id: string; baseURL: string }
 async function main(argv: string[]): Promise<number> {
   const { args, env } = parseCli(argv);
   const { detectors, llm } = buildDetectors(args.detectors, env.EEI_MODEL_CACHE);
-  await probe(detectors, llm);
+  await probe(detectors, llm, env.PII_DETECTOR_TIMEOUT_MS);
 
   const sanitizer = createSanitizer(detectors, {
     level: env.PII_LEVEL,
-    detectorTimeoutMs: DETECTOR_TIMEOUT_MS,
+    detectorTimeoutMs: env.PII_DETECTOR_TIMEOUT_MS,
     defaultPhoneCountry: DEFAULT_PHONE_COUNTRY,
     orgDomains: [],
     allowlist: [],
@@ -147,7 +157,7 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const score = scorePii(items);
-  const targets = meetsTargets(score, args.classes);
+  const targets = decideGate(score, args.classes);
   const config: EvalConfig = {
     langs: args.langs,
     perLang: args["per-lang"],
@@ -165,13 +175,13 @@ async function main(argv: string[]): Promise<number> {
 
   console.log(formatTable(score, args.classes));
   const failed = score.en.failedClosed + score.it.failedClosed;
-  if (failed > 0) console.log(`note: ${failed} email(s) failed closed; their gold spans count as caught`);
+  if (failed > 0) console.log(`note: ${failed} email(s) failed closed; their gold spans count as caught in recall`);
   console.log(`report: ${path}`);
   if (!targets.pass) {
-    console.log(`FAIL targets missed: ${targets.misses.join("; ")}`);
+    console.log(`FAIL gate missed: ${targets.misses.join("; ")}`);
     return 1;
   }
-  console.log(`PASS targets met for ${args.classes.join(", ")} and precision`);
+  console.log(`PASS targets met for ${args.classes.join(", ")} and precision; no detector errors; tripwires within 1%`);
   return 0;
 }
 

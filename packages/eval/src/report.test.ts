@@ -8,6 +8,8 @@ const lang = (direct: number, precision: number): LangScore => ({
   special: { recall: 0.975, n: 40 },
   precision,
   failedClosed: 2,
+  emails: 200,
+  failures: { invalid_input: 0, detector_failed: 1, detector_timeout: 0, tripwire: 1 },
 });
 const score: PiiScore = { en: lang(0.99, 0.91), it: lang(0.9916, 0.8771) };
 
@@ -21,6 +23,7 @@ describe("formatTable", () => {
     expect(lines.some((l) => l.includes("precision 0.910"))).toBe(true);
     expect(lines.some((l) => l.startsWith("it") && l.includes("precision 0.877"))).toBe(true);
     expect(lines.some((l) => l.includes("failedClosed 2"))).toBe(true);
+    expect(lines).toContain("en  failures  detector_failed 1  detector_timeout 0  invalid_input 0  tripwire 1/200");
   });
 
   it("truncates rather than rounds, so a value below a target never prints as meeting it", () => {
