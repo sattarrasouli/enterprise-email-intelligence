@@ -11,7 +11,8 @@ const CARD_RE = /\b\d(?:[ -]?\d){12,18}\b/g;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
 const IPV6_RE = /(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])/g;
 const URL_RE = /\bhttps?:\/\/[^\s<>"'[\]]+/gi;
-const CODICE_FISCALE_RE = /\b[A-Z]{6}\d{2}[A-EHLMPR-T]\d{2}[A-Z]\d{3}[A-Z]\b/gi;
+/** Surname, name, birth date and place, check letter; a single space may separate the groups. */
+const CODICE_FISCALE_RE = /\b[A-Z]{3} ?[A-Z]{3} ?\d{2}[A-EHLMPR-T]\d{2} ?[A-Z]\d{3} ?[A-Z]\b/gi;
 const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
 /** Upper-case prefix, dash, 6+ digits: `ACC-36550882`, `CUST-0012345`. Five-digit ticket IDs stay out. */
 const PREFIXED_ID_RE = /\b[A-Z]{2,5}-\d{6,12}\b/g;

@@ -79,6 +79,10 @@ describe("pattern detector", () => {
     expect(await spans("RSSMRC80A01H501U", "GOV_ID")).toEqual(["RSSMRC80A01H501U"]);
     expect(await spans("ssn 123-45-6789", "GOV_ID")).toEqual(["123-45-6789"]);
   });
+  it("detects a codice fiscale written in groups", async () => {
+    expect(await spans("CF: RSSMRC 80A01 H501U.", "GOV_ID")).toEqual(["RSSMRC 80A01 H501U"]);
+    expect(await spans("codice fiscale rss mrc 80a01 h501u", "GOV_ID")).toEqual(["rss mrc 80a01 h501u"]);
+  });
   it("detects IP", async () => {
     expect(await spans("from 192.168.1.10 and 2001:db8::1 ok", "IP")).toEqual(["192.168.1.10", "2001:db8::1"]);
   });
