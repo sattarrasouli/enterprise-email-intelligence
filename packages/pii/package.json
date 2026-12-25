@@ -1,0 +1,29 @@
+{
+  "name": "@eei/pii",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@eei/core": "workspace:*",
+    "ibantools": "^4.5.4",
+    "libphonenumber-js": "^1.13.19"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5"
+  }
+}
