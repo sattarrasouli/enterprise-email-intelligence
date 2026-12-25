@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import type { EntityType } from "@eei/core";
+import { createPatternDetector, detectDirectPatterns } from "./patterns.js";
+
+const detector = createPatternDetector({ defaultPhoneCountry: "IT" });
+const sig = () => new AbortController().signal;
+
+async function spans(text: string, type: EntityType): Promise<string[]> {
+  const ds = await detector.detect(text, sig());
+  return ds.filter((d) => d.type === type).map((d) => text.slice(d.start, d.end));
+}
+
+describe("pattern detector", () => {
+  it("detects EMAIL", async () => {
+    expect(await spans("mail marco.rossi@example.it now", "EMAIL")).toEqual(["marco.rossi@example.it"]);
+  });
+  it("detects PHONE", async () => {
+    expect(await spans("call +39 347 123 4567", "PHONE")).toEqual(["+39 347 123 4567"]);
+  });
+  it("detects IBAN", async () => {
+    expect(await spans("IBAN IT60 X054 2811 1010 0000 0123 456", "IBAN")).toEqual(["IT60 X054 2811 1010 0000 0123 456"]);
+  });
+  it("shrinks an IBAN candidate that swallowed trailing text", async () => {
+    expect(await spans("IT60 X054 2811 1010 0000 0123 456 AB12 CD34", "IBAN")).toEqual(["IT60 X054 2811 1010 0000 0123 456"]);
+  });
+  it("shrinks an IBAN candidate that swallowed 1-3 trailing characters", async () => {
+    expect(await spans("IT60 X054 2811 1010 0000 0123 456 AB", "IBAN")).toEqual(["IT60 X054 2811 1010 0000 0123 456"]);
+  });
+  it("detects a lowercase IBAN", async () => {
+    expect(await spans("iban it60x0542811101000000123456 ok", "IBAN")).toEqual(["it60x0542811101000000123456"]);
+  });
+  it("detects a card followed by extra digits", async () => {
+    expect(await spans("card 4111 1111 1111 1111 123", "CARD")).toEqual(["4111 1111 1111 1111"]);
+  });
+  it("detects hyphenated ages", async () => {
+    expect(await spans("a 47-year-old engineer", "AGE")).toEqual(["47-year-old"]);
+  });
+  it("throws on an unsupported phone country", () => {
+    expect(() => createPatternDetector({ defaultPhoneCountry: "ZZ" })).toThrow();
+    expect(() => detectDirectPatterns("x", "ZZ")).toThrow();
+  });
+  it("processes a long no-@ run quickly", () => {
+    const t = "a".repeat(50_000);
+    const start = performance.now();
+    detectDirectPatterns(t, "IT");
+    expect(performance.now() - start).toBeLessThan(100);
+  });
+  it("detects CARD only when Luhn passes", async () => {
+    expect(await spans("card 4111 1111 1111 1111", "CARD")).toEqual(["4111 1111 1111 1111"]);
+    expect(await spans("order 4111 1111 1111 1112", "CARD")).toEqual([]);
+  });
+  it("detects AGE phrases", async () => {
+    expect(await spans("I'm 47 years old living in Rome", "AGE")).toEqual(["47 years old"]);
+    expect(await spans("ho 47 anni", "AGE")).toEqual(["ho 47 anni"]);
+    expect(await spans("for 3 years", "AGE")).toEqual([]);
+  });
+  it("detects GOV_ID", async () => {
+    expect(await spans("RSSMRC80A01H501U", "GOV_ID")).toEqual(["RSSMRC80A01H501U"]);
+    expect(await spans("ssn 123-45-6789", "GOV_ID")).toEqual(["123-45-6789"]);
+  });
+  it("detects IP", async () => {
+    expect(await spans("from 192.168.1.10 and 2001:db8::1 ok", "IP")).toEqual(["192.168.1.10", "2001:db8::1"]);
+  });
+  it("detects only URLs with a query string", async () => {
+    expect(await spans("https://acme.com/pricing", "URL")).toEqual([]);
+    expect(await spans("see https://x.com/r?token=abc.", "URL")).toEqual(["https://x.com/r?token=abc"]);
+  });
+  it("rejects with AbortError when already aborted", async () => {
+    const c = new AbortController();
+    c.abort();
+    await expect(detector.detect("x", c.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+  it("does not throw or flag bracket tokens; direct-only excludes AGE", () => {
+    const t = "[PERSON_1] wrote to [EMAIL_2], is [AGE: 40-49] in [CITY in Italy] ho 47 anni";
+    expect(detectDirectPatterns(t, "IT")).toEqual([]);
+  });
+});
