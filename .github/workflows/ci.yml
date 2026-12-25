@@ -2,20 +2,23 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      # v6 supports pnpm 12; with no `version` it installs the packageManager pin (pnpm@12.9.1).
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
@@ -23,12 +26,13 @@ jobs:
   eval:
     needs: check
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       RUN_MODEL_TESTS: "1"
       EEI_MODEL_CACHE: .cache/models
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v4
         with:
           node-version: 24
