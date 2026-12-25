@@ -8,3 +8,4 @@ export { mergeDetections } from "./merge.js";
 export { ThreadTokens, type TokenEntry } from "./tokens.js";
 export { generalize, type GeneralizeLevel } from "./generalize.js";
 export { cities, type City } from "./data/cities.js";
+export { createSanitizer, type SanitizeResult, type Sanitizer, type SanitizerOptions } from "./sanitizer.js";
