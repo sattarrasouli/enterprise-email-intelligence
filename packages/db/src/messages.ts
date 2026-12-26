@@ -1,6 +1,7 @@
 import type { SanitizedEmail } from "@eei/core";
 import { and, eq } from "drizzle-orm";
 import type { OrgTx } from "./client.js";
+import { removePending } from "./pending.js";
 import { messages, type ReviewReason } from "./schema.js";
 
 export async function messageExists(tx: OrgTx, mailboxId: string, providerMessageId: string): Promise<boolean> {
@@ -11,7 +12,7 @@ export async function messageExists(tx: OrgTx, mailboxId: string, providerMessag
   return rows.length > 0;
 }
 
-/** Does nothing when the message is already stored, whatever its status. */
+/** Keeps an already stored message as it is, whatever its status. Either way it is no longer pending. */
 export async function insertSanitized(tx: OrgTx, email: SanitizedEmail, contentHash: string): Promise<void> {
   await tx
     .insert(messages)
@@ -30,9 +31,10 @@ export async function insertSanitized(tx: OrgTx, email: SanitizedEmail, contentH
       contentHash,
     })
     .onConflictDoNothing({ target: [messages.mailboxId, messages.providerMessageId] });
+  await removePending(tx, email.mailboxId, email.messageId);
 }
 
-/** Records that a message could not be sanitized. Never takes any content. */
+/** Records that a message could not be sanitized. Never takes any content. No longer pending afterwards. */
 export async function insertNeedsReview(
   tx: OrgTx,
   input: { mailboxId: string; messageId: string; threadId?: string; reason: ReviewReason },
@@ -47,4 +49,5 @@ export async function insertNeedsReview(
       reviewReason: input.reason,
     })
     .onConflictDoNothing({ target: [messages.mailboxId, messages.providerMessageId] });
+  await removePending(tx, input.mailboxId, input.messageId);
 }

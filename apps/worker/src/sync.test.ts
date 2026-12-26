@@ -1,6 +1,17 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { ConnectorError, type GmailClient } from "@eei/connectors";
-import { createOrg, type Db, getDataKey, getMailbox, type MailboxRef, markNeedsReauth, upsertMailbox, withOrg } from "@eei/db";
+import {
+  createOrg,
+  type Db,
+  getDataKey,
+  getMailbox,
+  insertNeedsReview,
+  listPending,
+  type MailboxRef,
+  markNeedsReauth,
+  upsertMailbox,
+  withOrg,
+} from "@eei/db";
 import { createTestDb, skipDbTests } from "@eei/db/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IngestJob } from "./queues.js";
@@ -50,12 +61,19 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
     if (!mailbox) throw new Error("mailbox missing");
     return mailbox;
   };
-  const expired = () => gmail.listHistory.mockRejectedValueOnce(new ConnectorError("history_expired"));
-  const revokeAndReconnect = async (offset: number) => {
-    gmail.listHistory.mockRejectedValueOnce(new ConnectorError("auth_revoked"));
-    expect((await syncAt(offset)).mode).toBe("skipped");
-    await connect("second-token");
+  const pending = () => withOrg(db, ref.orgId, (tx) => listPending(tx, ref.mailboxId));
+  /** Stands in for the ingest job: stores the messages. */
+  const ingest = (...ids: string[]) =>
+    withOrg(db, ref.orgId, async (tx) => {
+      for (const messageId of ids) {
+        await insertNeedsReview(tx, { mailboxId: ref.mailboxId, messageId, reason: "internal" });
+      }
+    });
+  const revoke = async () => {
+    const { connectionVersion } = await read();
+    await withOrg(db, ref.orgId, (tx) => markNeedsReauth(tx, ref.mailboxId, connectionVersion));
   };
+  const expired = () => gmail.listHistory.mockRejectedValueOnce(new ConnectorError("history_expired"));
   const after = (offset: number) => `after:${Math.floor((connectedAt + offset) / 1000)}`;
   const jobs = (ids: string[]) => ids.map((messageId) => ({ ...ref, messageId }));
 
@@ -90,6 +108,7 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
     expect(enqueue.mock.calls).toEqual([[jobs(["m1", "m2"])]]);
     expect(await read()).toMatchObject({ historyId: "500", backfilledAt: expect.any(Date) });
 
+    await ingest("m1", "m2");
     gmail.listHistory.mockResolvedValueOnce({ addedIds: ["m3"], historyId: "600" });
     expect(await syncAt(3 * MINUTE)).toEqual({ mode: "history", queued: 1 });
     expect(gmail.listHistory.mock.calls).toEqual([["500"]]);
@@ -111,34 +130,43 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
     expect(await read()).toMatchObject({ historyId: "600", backfilledAt: expect.any(Date) });
   });
 
-  it("advances the cursor only after enqueue succeeds", async () => {
+  it("a failed enqueue loses nothing", async () => {
     const failure = new Error("redis is down");
     enqueue.mockRejectedValueOnce(failure);
     await expect(sync()).rejects.toBe(failure);
-    expect(await read()).toMatchObject({ historyId: "100", backfilledAt: null, lastSyncedAt: null });
+    expect(await pending()).toEqual(["m1", "m2"]);
+    expect(await read()).toMatchObject({ historyId: "500", backfilledAt: expect.any(Date) });
 
-    await sync();
-    const synced = await read();
     gmail.listHistory.mockResolvedValueOnce({ addedIds: ["m3"], historyId: "600" });
-    enqueue.mockRejectedValueOnce(failure);
-    await expect(syncAt(3 * MINUTE)).rejects.toBe(failure);
-    expect(await read()).toEqual(synced);
+    expect(await syncAt(3 * MINUTE)).toEqual({ mode: "history", queued: 3 });
+    expect(enqueue).toHaveBeenLastCalledWith(jobs(["m1", "m2", "m3"]));
+    expect(gmail.listMessageIds).toHaveBeenCalledTimes(1);
   });
 
-  it("queues in chunks of 500 and keeps the cursor when a later chunk fails", async () => {
-    listed = Array.from({ length: 1001 }, (_, i) => `m${i}`);
+  it("queues in chunks of 500 and keeps every id pending when a later chunk fails", async () => {
+    listed = Array.from({ length: 1001 }, (_, i) => `m${String(i).padStart(4, "0")}`);
     enqueue.mockResolvedValueOnce().mockRejectedValueOnce(new Error("redis is down"));
     await expect(sync()).rejects.toThrow("redis is down");
-    expect(await read()).toMatchObject({ historyId: "100", backfilledAt: null });
+    expect(await pending()).toEqual(listed);
 
     enqueue.mockClear();
-    expect(await sync()).toEqual({ mode: "backfill", queued: 1001 });
+    expect(await sync()).toEqual({ mode: "history", queued: 1001 });
     expect(enqueue.mock.calls.map(([chunk]) => chunk.length)).toEqual([500, 500, 1]);
     expect(enqueue.mock.calls.flatMap(([chunk]) => chunk)).toEqual(jobs(listed));
   });
 
+  it("saves the ids and the cursor before queueing", async () => {
+    enqueue.mockImplementationOnce(async () => {
+      expect(await pending()).toEqual(["m1", "m2"]);
+      expect((await read()).historyId).toBe("500");
+    });
+    await sync();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
   it("recovers from expired history", async () => {
     await sync();
+    await ingest("m1", "m2");
     await syncAt(30 * DAY);
     gmail.getProfile.mockResolvedValue({ email: "owner@acme.example", historyId: "900" });
     gmail.listMessageIds.mockImplementationOnce(async function* () {
@@ -147,21 +175,30 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
       yield "m9";
     });
     expired();
-    expect(await syncAt(50 * DAY)).toEqual({ mode: "recovery", queued: 1 });
+    expect(await syncAt(31 * DAY)).toEqual({ mode: "recovery", queued: 1 });
     expect(gmail.listMessageIds).toHaveBeenLastCalledWith(after(29 * DAY));
     expect(enqueue).toHaveBeenLastCalledWith(jobs(["m9"]));
-    expect(await read()).toMatchObject({ historyId: "900", lastSyncedAt: new Date(connectedAt + 50 * DAY) });
+    expect(await read()).toMatchObject({ historyId: "900", lastSyncedAt: new Date(connectedAt + 31 * DAY) });
 
-    await syncAt(50 * DAY + MINUTE);
+    await syncAt(31 * DAY + MINUTE);
     expect(gmail.listHistory).toHaveBeenLastCalledWith("900");
   });
 
-  it("lists the whole backfill window when history expired soon after a sync", async () => {
+  it("does not queue a stored message again after a recovery listing", async () => {
     await sync();
-    await syncAt(30 * DAY);
+    await ingest("m1");
+    listed = ["m1", "m2", "m3"];
     expired();
-    await syncAt(31 * DAY);
-    expect(gmail.listMessageIds).toHaveBeenLastCalledWith(after(24 * DAY));
+    expect(await syncAt(20 * DAY)).toEqual({ mode: "recovery", queued: 2 });
+    expect(gmail.listMessageIds.mock.calls).toEqual([[after(-7 * DAY)], [after(MINUTE - DAY)]]);
+    expect(enqueue).toHaveBeenLastCalledWith(jobs(["m2", "m3"]));
+  });
+
+  it("never lists mail from before connecting when BACKFILL_DAYS is 0", async () => {
+    await sync(0);
+    expired();
+    expect((await syncAt(20 * DAY, 0)).mode).toBe("recovery");
+    expect(gmail.listMessageIds.mock.calls).toEqual([[after(0)]]);
   });
 
   it("recovers mail since connecting when history expired before the first sync and BACKFILL_DAYS is 0", async () => {
@@ -191,15 +228,37 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
     expect((await read()).status).toBe("needs_reauth");
   });
 
-  it("picks up missed mail after reconnecting", async () => {
+  it("queues everything unfinished after access was revoked during ingest", async () => {
+    listed = ["m1", "m2", "m3", "m4"];
     await sync();
-    await syncAt(30 * DAY);
-    await revokeAndReconnect(31 * DAY);
-    expect(await syncAt(50 * DAY)).toEqual({ mode: "backfill", queued: 2 });
-    expect(clientFor).toHaveBeenLastCalledWith("second-token");
-    expect(gmail.listMessageIds).toHaveBeenLastCalledWith(after(29 * DAY));
+    await ingest("m1", "m3");
+    await revoke();
+    enqueue.mockClear();
+    expect(await syncAt(DAY)).toEqual({ mode: "skipped", queued: 0 });
+    expect(await pending()).toEqual(["m2", "m4"]);
 
-    expect((await syncAt(50 * DAY + MINUTE)).mode).toBe("history");
+    await connect("second-token");
+    gmail.listHistory.mockResolvedValueOnce({ addedIds: ["m5"], historyId: "600" });
+    expect(await syncAt(3 * DAY)).toEqual({ mode: "history", queued: 3 });
+    expect(clientFor).toHaveBeenLastCalledWith("second-token");
+    expect(gmail.listHistory).toHaveBeenLastCalledWith("500");
+    expect(enqueue.mock.calls).toEqual([[jobs(["m2", "m4", "m5"])]]);
+    expect(gmail.listMessageIds.mock.calls).toEqual([[after(-7 * DAY)]]);
+  });
+
+  it("backfills again after access was revoked during the listing", async () => {
+    gmail.listMessageIds.mockImplementationOnce(async function* () {
+      yield "m1";
+      throw new ConnectorError("auth_revoked");
+    });
+    expect(await sync()).toEqual({ mode: "skipped", queued: 0 });
+    expect(await pending()).toEqual([]);
+    expect(await read()).toMatchObject({ status: "needs_reauth", historyId: "100", backfilledAt: null });
+
+    await connect("second-token");
+    expect(await syncAt(20 * DAY)).toEqual({ mode: "backfill", queued: 2 });
+    expect(gmail.listMessageIds.mock.calls).toEqual([[after(-7 * DAY)], [after(-7 * DAY)]]);
+    expect(enqueue.mock.calls).toEqual([[jobs(["m1", "m2"])]]);
   });
 
   it("keeps a new connection active when a run with the old token is refused", async () => {
@@ -213,41 +272,6 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
 
     expect((await syncAt(2 * DAY)).mode).toBe("history");
     expect(clientFor).toHaveBeenLastCalledWith("second-token");
-  });
-
-  it.each([
-    ["is revoked", false],
-    ["is revoked and reconnected", true],
-  ])("lists again after a backfill during which the mailbox %s", async (_, reconnectMidway) => {
-    enqueue.mockImplementationOnce(async () => {
-      const { connectionVersion } = await read();
-      await withOrg(db, ref.orgId, (tx) => markNeedsReauth(tx, ref.mailboxId, connectionVersion));
-      if (reconnectMidway) await connect("second-token");
-    });
-    expect((await sync()).mode).toBe("backfill");
-    expect(await read()).toMatchObject({
-      status: reconnectMidway ? "active" : "needs_reauth",
-      backfilledAt: null,
-    });
-
-    if (!reconnectMidway) await connect("second-token");
-    expect((await syncAt(DAY)).mode).toBe("backfill");
-    expect(gmail.listMessageIds).toHaveBeenCalledTimes(2);
-  });
-
-  it("lists missed mail after reconnecting even when BACKFILL_DAYS is 0", async () => {
-    await sync(0);
-    await syncAt(30 * DAY, 0);
-    await revokeAndReconnect(31 * DAY);
-    expect(await syncAt(50 * DAY, 0)).toEqual({ mode: "backfill", queued: 2 });
-    expect(gmail.listMessageIds.mock.calls).toEqual([[after(29 * DAY)]]);
-  });
-
-  it("never lists mail from before connecting when BACKFILL_DAYS is 0", async () => {
-    await sync(0);
-    await revokeAndReconnect(2 * MINUTE);
-    await syncAt(DAY, 0);
-    expect(gmail.listMessageIds.mock.calls).toEqual([[after(0)]]);
   });
 
   it("records when the sync started, not when it finished", async () => {
@@ -270,6 +294,7 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
 
   it("moves the cursor without queueing when there is no new mail", async () => {
     await sync();
+    await ingest("m1", "m2");
     enqueue.mockClear();
     expect(await syncAt(3 * MINUTE)).toEqual({ mode: "history", queued: 0 });
     expect(enqueue).not.toHaveBeenCalled();

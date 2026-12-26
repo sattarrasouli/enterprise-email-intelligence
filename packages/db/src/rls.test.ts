@@ -5,7 +5,8 @@ import { createDb, type Db, migrateDb, rawDb, withOrg } from "./client.js";
 import { DbError } from "./errors.js";
 import { getMailbox, listActiveMailboxes, markNeedsReauth, upsertMailbox } from "./mailboxes.js";
 import { insertNeedsReview, messageExists } from "./messages.js";
-import { auditLog, mailboxes, messages, orgs, piiVault } from "./schema.js";
+import { addPending, listPending, removePending } from "./pending.js";
+import { auditLog, mailboxes, messages, orgs, pendingMessages, piiVault } from "./schema.js";
 import { expectNoLeak } from "./no-leak.test-util.js";
 import { createTestDb, skipDbTests } from "./testing.js";
 import { createOrg, getDataKey, loadTokens, saveTokens } from "./vault.js";
@@ -71,6 +72,7 @@ describe.skipIf(skipDbTests)("row-level security", () => {
     mailboxOfB = await connect(orgB, keyB, "owner@org-b.example");
     await withOrg(db, orgA, async (tx) => {
       await insertNeedsReview(tx, { mailboxId: mailboxOfA, messageId: "m1", reason: "internal" });
+      await addPending(tx, mailboxOfA, ["p1"]);
       await saveTokens(tx, mailboxOfA, "t1", await loadTokens(tx, mailboxOfA, "t1", keyA), keyA);
     });
   });
@@ -88,14 +90,15 @@ describe.skipIf(skipDbTests)("row-level security", () => {
         orgs: (await tx.select({ id: orgs.id }).from(orgs)).map((r) => r.id),
         mailboxes: (await tx.select({ id: mailboxes.orgId }).from(mailboxes)).map((r) => r.id),
         messages: (await tx.select({ id: messages.orgId }).from(messages)).map((r) => r.id),
+        pending: (await tx.select({ id: pendingMessages.orgId }).from(pendingMessages)).map((r) => r.id),
         vault: (await tx.select({ id: piiVault.orgId }).from(piiVault)).map((r) => r.id),
         audit: (await tx.select({ id: auditLog.orgId }).from(auditLog)).map((r) => r.id),
       }));
     expect(await orgIdsSeen(orgA)).toEqual({
-      orgs: [orgA], mailboxes: [orgA], messages: [orgA], vault: [orgA], audit: [orgA],
+      orgs: [orgA], mailboxes: [orgA], messages: [orgA], pending: [orgA], vault: [orgA], audit: [orgA],
     });
     expect(await orgIdsSeen(orgB)).toEqual({
-      orgs: [orgB], mailboxes: [orgB], messages: [], vault: [], audit: [orgB],
+      orgs: [orgB], mailboxes: [orgB], messages: [], pending: [], vault: [], audit: [orgB],
     });
   });
 
@@ -115,12 +118,20 @@ describe.skipIf(skipDbTests)("row-level security", () => {
     await withOrg(db, orgB, (tx) => markNeedsReauth(tx, mailboxOfA, 1));
     const own = await withOrg(db, orgA, (tx) => getMailbox(tx, mailboxOfA, keyA));
     expect(own?.status).toBe("active");
+
+    expect(await withOrg(db, orgB, (tx) => listPending(tx, mailboxOfA))).toEqual([]);
+    await withOrg(db, orgB, (tx) => removePending(tx, mailboxOfA, "p1"));
+    expect(await withOrg(db, orgA, (tx) => listPending(tx, mailboxOfA))).toEqual(["p1"]);
   });
 
-  it("rejects a message or vault row that points at another org's mailbox", async () => {
+  it("rejects a message, pending or vault row that points at another org's mailbox", async () => {
     await expect(
       withOrg(db, orgB, (tx) => insertNeedsReview(tx, { mailboxId: mailboxOfA, messageId: "m2", reason: "internal" })),
     ).rejects.toMatchObject({ name: "DbError", code: "23503" });
+    await expect(withOrg(db, orgB, (tx) => addPending(tx, mailboxOfA, ["m2"]))).rejects.toMatchObject({
+      name: "DbError",
+      code: "23503",
+    });
     await expect(
       withOrg(db, orgB, async (tx) =>
         saveTokens(tx, mailboxOfA, "t2", await loadTokens(tx, mailboxOfA, "t2", keyB), keyB),

@@ -8,6 +8,7 @@ import {
   jsonb,
   pgPolicy,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -128,6 +129,29 @@ export const messages = pgTable(
       sql`${t.status} <> 'needs_review' or num_nonnulls(${t.subject}, ${t.text}, ${t.from}, ${t.to}, ${t.cc}) = 0`,
     ),
     pgPolicy("messages_current_org", {
+      using: sql`${t.orgId} = ${currentOrgId}`,
+      withCheck: sql`${t.orgId} = ${currentOrgId}`,
+    }),
+  ],
+);
+
+/** Messages found in a mailbox but not stored yet. Only ids, so nothing here needs sealing. */
+export const pendingMessages = pgTable(
+  "pending_messages",
+  {
+    orgId: orgId(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    providerMessageId: text("provider_message_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.mailboxId, t.providerMessageId] }),
+    foreignKey({
+      name: "pending_messages_mailbox_fk",
+      columns: [t.orgId, t.mailboxId],
+      foreignColumns: [mailboxes.orgId, mailboxes.id],
+    }),
+    pgPolicy("pending_messages_current_org", {
       using: sql`${t.orgId} = ${currentOrgId}`,
       withCheck: sql`${t.orgId} = ${currentOrgId}`,
     }),

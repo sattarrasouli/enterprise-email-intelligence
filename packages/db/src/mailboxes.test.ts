@@ -26,7 +26,7 @@ describe.skipIf(skipDbTests)("mailboxes", () => {
     if (!mailbox) throw new Error("mailbox missing");
     return mailbox;
   };
-  const backfilled = (version: number) => withOrg(db, orgId, (tx) => markBackfilled(tx, mailboxId, version));
+  const backfilled = () => withOrg(db, orgId, (tx) => markBackfilled(tx, mailboxId));
   const needsReauth = (version: number) => withOrg(db, orgId, (tx) => markNeedsReauth(tx, mailboxId, version));
   const advance = (historyId: string, at = new Date()) =>
     withOrg(db, orgId, (tx) => advanceCursor(tx, mailboxId, historyId, at));
@@ -90,14 +90,14 @@ describe.skipIf(skipDbTests)("mailboxes", () => {
   });
 
   it("marks a mailbox as backfilled", async () => {
-    await backfilled(1);
+    await backfilled();
     expect((await read()).backfilledAt).toBeInstanceOf(Date);
   });
 
-  it("needing re-auth clears the backfill mark", async () => {
-    await backfilled(1);
+  it("needing re-auth keeps the backfill mark", async () => {
+    await backfilled();
     await needsReauth(1);
-    expect(await read()).toMatchObject({ status: "needs_reauth", backfilledAt: null });
+    expect(await read()).toMatchObject({ status: "needs_reauth", backfilledAt: expect.any(Date) });
   });
 
   it("reconnecting a mailbox replaces its token and reactivates it", async () => {
@@ -115,21 +115,12 @@ describe.skipIf(skipDbTests)("mailboxes", () => {
     expect((await read()).connectionVersion).toBe(3);
   });
 
-  it("ignores state changes from an older connection and applies those from the current one", async () => {
+  it("ignores a re-auth request from an older connection and applies one from the current", async () => {
     await upsert({ refreshToken: "new", historyId: "1" });
-    await backfilled(1);
-    expect((await read()).backfilledAt).toBeNull();
-    await backfilled(2);
     await needsReauth(1);
-    expect(await read()).toMatchObject({ status: "active", backfilledAt: expect.any(Date) });
+    expect((await read()).status).toBe("active");
     await needsReauth(2);
-    expect(await read()).toMatchObject({ status: "needs_reauth", backfilledAt: null });
-  });
-
-  it("does not mark a mailbox that needs re-auth as backfilled", async () => {
-    await needsReauth(1);
-    await backfilled(1);
-    expect(await read()).toMatchObject({ status: "needs_reauth", backfilledAt: null });
+    expect((await read()).status).toBe("needs_reauth");
   });
 
   it("audits every connect", async () => {

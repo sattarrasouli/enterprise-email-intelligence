@@ -4,5 +4,5 @@ import type { MailboxRef } from "@eei/db";
 export type SyncJob = MailboxRef;
 export type IngestJob = MailboxRef & { messageId: string };
 
-/** Must tolerate repeats: a sync that fails part way queues the same messages again. */
+/** Must tolerate repeats: every sync queues all unfinished messages, also those whose job is still running. */
 export type EnqueueIngest = (jobs: IngestJob[]) => Promise<void>;

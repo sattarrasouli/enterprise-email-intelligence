@@ -25,9 +25,6 @@ const historyIdSchema = z.string().regex(/^\d+$/).transform(BigInt);
 
 const tokenContext = (email: string) => `mailbox:${email}`;
 
-const isConnection = (mailboxId: string, connectionVersion: number) =>
-  and(eq(mailboxes.id, mailboxId), eq(mailboxes.connectionVersion, connectionVersion));
-
 /** The only cross-org read. Runs as the table owner, which row security does not restrict. */
 export async function listActiveMailboxes(db: Db): Promise<MailboxRef[]> {
   try {
@@ -94,24 +91,17 @@ export async function advanceCursor(tx: OrgTx, mailboxId: string, historyId: str
     .where(eq(mailboxes.id, mailboxId));
 }
 
-/**
- * Does nothing if the mailbox was revoked or reconnected since `connectionVersion` was read:
- * the next sync must then backfill again.
- */
-export async function markBackfilled(tx: OrgTx, mailboxId: string, connectionVersion: number): Promise<void> {
+export async function markBackfilled(tx: OrgTx, mailboxId: string): Promise<void> {
   await tx
     .update(mailboxes)
     .set({ backfilledAt: sql`now()`, updatedAt: sql`now()` })
-    .where(and(isConnection(mailboxId, connectionVersion), eq(mailboxes.status, "active")));
+    .where(eq(mailboxes.id, mailboxId));
 }
 
-/**
- * Also clears the backfill mark, so mail from the disconnected gap is backfilled after reconnecting.
- * Does nothing if the mailbox was reconnected since `connectionVersion` was read.
- */
+/** Does nothing if the mailbox was reconnected since `connectionVersion` was read. */
 export async function markNeedsReauth(tx: OrgTx, mailboxId: string, connectionVersion: number): Promise<void> {
   await tx
     .update(mailboxes)
-    .set({ status: "needs_reauth", backfilledAt: null, updatedAt: sql`now()` })
-    .where(isConnection(mailboxId, connectionVersion));
+    .set({ status: "needs_reauth", updatedAt: sql`now()` })
+    .where(and(eq(mailboxes.id, mailboxId), eq(mailboxes.connectionVersion, connectionVersion)));
 }
