@@ -1,7 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ThreadTokens } from "./tokens.js";
-import { generateDataKey, openTokens, sealTokens, unwrapDataKey, VaultError, wrapDataKey } from "./vault.js";
+import {
+  generateDataKey,
+  openSecret,
+  openTokens,
+  sealSecret,
+  sealTokens,
+  unwrapDataKey,
+  VaultError,
+  wrapDataKey,
+} from "./vault.js";
 
 function sample(): ThreadTokens {
   const t = new ThreadTokens();
@@ -62,6 +71,15 @@ describe("vault", () => {
     const wrapped = wrapDataKey(dk, master);
     expect(unwrapDataKey(wrapped, master).equals(dk)).toBe(true);
     expect(() => unwrapDataKey(wrapped, randomBytes(32))).toThrow(VaultError);
+  });
+
+  it("round-trips a secret bound to its key and context", () => {
+    const key = generateDataKey();
+    const sealed = sealSecret("refresh-tökèn", key, "mailbox:a@example.com");
+    expect(Buffer.from(sealed, "base64").toString("utf8")).not.toContain("refresh");
+    expect(openSecret(sealed, key, "mailbox:a@example.com")).toBe("refresh-tökèn");
+    expect(() => openSecret(sealed, key, "mailbox:b@example.com")).toThrow(VaultError);
+    expect(() => openSecret(sealed, generateDataKey(), "mailbox:a@example.com")).toThrow(VaultError);
   });
 
   it("does not leak plaintext in errors", () => {

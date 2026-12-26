@@ -1,6 +1,8 @@
 packages:
+  - "apps/*"
   - "packages/*"
 allowBuilds:
   esbuild: true
   onnxruntime-node: true
+  msgpackr-extract: false
   protobufjs: false
