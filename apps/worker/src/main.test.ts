@@ -173,6 +173,30 @@ describe.skipIf(skip)("startWorker", () => {
     expect(next!.delay).toBeLessThanOrEqual(1_800_000);
   });
 
+  it("resumes syncing by itself after Redis loses its data", async () => {
+    const owner = account("owner@acme.example");
+    const ref = await connect(owner);
+    owner.receive(gmailMessage("a1"));
+    const worker = await start({ syncIntervalMs: 500 });
+    await expectStored(ref, ["a1"]);
+
+    // In one step, so that a running tick cannot put anything back in between.
+    const deleted = await redis.eval(
+      "local keys = redis.call('KEYS', ARGV[1]) for _, key in ipairs(keys) do redis.call('DEL', key) end return #keys",
+      0,
+      `${prefix}:*`,
+    );
+    expect(deleted).toBeGreaterThan(0);
+    owner.receive(gmailMessage("a2"));
+    await expectStored(ref, ["a1", "a2"]);
+    expect(await queues.sync.getJobSchedulers()).toHaveLength(1);
+
+    await worker.stop();
+    const left = await queues.sync.getJobSchedulers();
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(await queues.sync.getJobSchedulers()).toEqual(left);
+  });
+
   it("one mailbox failing to sync does not stop another", async () => {
     const bad = account("bad@acme.example");
     const good = account("good@acme.example");

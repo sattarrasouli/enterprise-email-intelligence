@@ -7,7 +7,7 @@ import { startIngestWorker } from "./ingest-worker.js";
 import { createLogger, type Logger } from "./log.js";
 import { createQueues, DEFAULT_PREFIX } from "./queues.js";
 import { describeError, openDatabase, UserError } from "./startup.js";
-import { scheduleSyncs, startSyncWorker } from "./sync-worker.js";
+import { scheduleSyncs, startSyncWorker, watchSchedule } from "./sync-worker.js";
 
 const REDIS_TIMEOUT_MS = 10_000;
 /** Closing waits for Redis without limit. Giving up is safe: unfinished messages stay pending in Postgres. */
@@ -55,6 +55,7 @@ export async function startWorker(
     backfillDays: config.backfillDays,
     now: () => new Date(),
   });
+  const schedule = watchSchedule(queues.sync, config.syncIntervalMs, logger);
   const ingest = startIngestWorker({
     ...shared,
     sanitizer: createSanitizer(detectors, config.pii),
@@ -67,7 +68,8 @@ export async function startWorker(
     // in Redis stays: removing it could end the schedule of a worker that has already replaced this one.
     stop: () =>
       (stopped ??= closeAll([
-        () => Promise.all([sync.close(), ingest.close()]),
+        // The first call ends the checks at once; the queue must stay open for one in progress.
+        () => Promise.all([schedule.stop(), sync.close(), ingest.close()]),
         () => queues.close(),
         () => db.close(),
       ])),

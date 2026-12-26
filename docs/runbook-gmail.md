@@ -147,6 +147,7 @@ promotions are skipped.
 | `DATABASE_URL must log in as the role that owns the tables...` | Use the role that ran the migrations |
 | `Redis cannot be used.` | Start Redis and check `REDIS_URL` |
 
-If Redis loses its data while the worker runs, restart the worker: its sync
-schedule is kept in Redis. No mail is lost, because the list of unfinished
+If Redis loses its data while the worker runs, there is nothing to do: the worker
+checks its sync schedule every `SYNC_INTERVAL_MS`, restores it if it is gone, and
+logs `schedule_restored`. No mail is lost, because the list of unfinished
 messages is in Postgres.

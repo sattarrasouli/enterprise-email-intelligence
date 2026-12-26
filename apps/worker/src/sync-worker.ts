@@ -10,12 +10,71 @@ const JOB = "sync";
 const TICK = "tick";
 /** Enough that a slow mailbox does not hold up the others; syncs mostly wait for Gmail. */
 const CONCURRENCY = 5;
+/** setInterval turns anything longer into 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Runs a tick now and then every `everyMs`, replacing the schedule an earlier start left in Redis. */
 export async function scheduleSyncs(queue: Queue<SyncJob>, everyMs: number): Promise<void> {
   // BullMQ runs only a new schedule at once; an existing one keeps its next time.
   await queue.removeJobScheduler(TICK);
   await queue.upsertJobScheduler(TICK, { every: everyMs }, { name: TICK });
+}
+
+/** Schedules the syncs again if Redis lost any part of the schedule. True if it had to. */
+export async function ensureSchedule(
+  queue: Queue<SyncJob>,
+  everyMs: number,
+  isCancelled = () => false,
+): Promise<boolean> {
+  // A healthy schedule is only read: scheduling again would run a tick now and move the later ones.
+  if ((await isHealthy(queue, everyMs)) || isCancelled()) return false;
+  await scheduleSyncs(queue, everyMs);
+  return true;
+}
+
+async function isHealthy(queue: Queue<SyncJob>, everyMs: number): Promise<boolean> {
+  const nextTick = async () => {
+    const schedule = await queue.getJobScheduler(TICK);
+    return schedule?.every === everyMs ? schedule.next : undefined;
+  };
+  const next = await nextTick();
+  if (!next) return false;
+  // Each tick creates the one after it, so without its next job the schedule never continues.
+  const jobId = `repeat:${TICK}:${next}`;
+  if ((await queue.getJob(jobId)) && (await queue.getJobState(jobId)) !== "unknown") return true;
+  // Or the tick has just run. Then the schedule moved on before the job was removed.
+  const later = await nextTick();
+  return later !== undefined && later !== next;
+}
+
+/** Calls `ensureSchedule` every `everyMs`. After `stop()` nothing is scheduled any more. */
+export function watchSchedule(queue: Queue<SyncJob>, everyMs: number, logger: Logger): { stop(): Promise<void> } {
+  let stopped = false;
+  let running: Promise<void> | undefined;
+
+  async function check(): Promise<void> {
+    try {
+      const restored = await ensureSchedule(queue, everyMs, () => stopped);
+      if (restored) logger.warn({ job: JOB, outcome: "schedule_restored" });
+    } catch (error) {
+      logger.error({ job: JOB, outcome: "schedule_check_failed", code: toSafeError(error).code });
+    }
+  }
+
+  const timer = setInterval(
+    () => {
+      // While Redis is away a check can take longer than the interval.
+      running ??= check().finally(() => (running = undefined));
+    },
+    Math.min(everyMs, MAX_TIMER_MS),
+  );
+  return {
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      await running;
+    },
+  };
 }
 
 export interface SyncWorkerOptions extends SyncDeps {
