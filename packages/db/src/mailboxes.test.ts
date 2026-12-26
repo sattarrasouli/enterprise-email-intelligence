@@ -1,10 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import * as pii from "@eei/pii";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Db, withOrg } from "./client.js";
 import { advanceCursor, getMailbox, markBackfilled, markNeedsReauth, upsertMailbox } from "./mailboxes.js";
 import { auditLog } from "./schema.js";
+import { expectNoLeak } from "./no-leak.test-util.js";
 import { createTestDb, skipDbTests } from "./testing.js";
 import { createOrg, getDataKey } from "./vault.js";
+
+vi.mock("@eei/pii", { spy: true });
 
 const masterKey = randomBytes(32);
 
@@ -71,6 +75,15 @@ describe.skipIf(skipDbTests)("mailboxes", () => {
     await expect(advance("")).rejects.toThrow();
     await expect(advance("0x10")).rejects.toThrow();
     await expect(upsert({ refreshToken: "r", historyId: "-1" })).rejects.toThrow();
+  });
+
+  it("keeps the address and sealed token out of the error when connecting fails", async () => {
+    const failing = upsert({ refreshToken: "refresh-secret", historyId: "99999999999999999999" });
+    const error: unknown = await failing.catch((e: unknown) => e);
+    const sealed = vi.mocked(pii.sealSecret).mock.results.at(-1)?.value;
+    expect(sealed).toEqual(expect.any(String));
+    expect(error).toMatchObject({ name: "DbError", code: "22003" });
+    expectNoLeak(error, ["owner@acme.example", sealed as string, "refresh-secret", "99999999999999999999"]);
   });
 
   it("marks a mailbox as backfilled", async () => {

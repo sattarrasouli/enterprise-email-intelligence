@@ -1,10 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createDb, type Db, rawDb, withOrg } from "./client.js";
+import { createDb, type Db, migrateDb, rawDb, withOrg } from "./client.js";
+import { DbError } from "./errors.js";
 import { getMailbox, listActiveMailboxes, markNeedsReauth, upsertMailbox } from "./mailboxes.js";
 import { insertNeedsReview, messageExists } from "./messages.js";
 import { auditLog, mailboxes, messages, orgs, piiVault } from "./schema.js";
+import { expectNoLeak } from "./no-leak.test-util.js";
 import { createTestDb, skipDbTests } from "./testing.js";
 import { createOrg, getDataKey, loadTokens, saveTokens } from "./vault.js";
 
@@ -17,6 +19,30 @@ async function currentOrgSetting(db: Db): Promise<unknown> {
 
 async function currentRole(db: Db): Promise<unknown> {
   return (await rawDb(db).execute(sql`select current_user as role`)).rows[0]?.role;
+}
+
+/** Every entry point that connects must fail with a coded DbError that does not hold the URL's password. */
+async function expectConnectionErrors(url: string, code: RegExp): Promise<void> {
+  const db = createDb(url);
+  const attempts = [
+    () => withOrg(db, randomUUID(), async () => {}),
+    () => createOrg(db, "Org", masterKey),
+    () => listActiveMailboxes(db),
+    () => migrateDb(url),
+  ];
+  try {
+    for (const attempt of attempts) {
+      const error: unknown = await attempt().then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(DbError);
+      expect((error as DbError).code).toMatch(code);
+      expectNoLeak(error, ["url-secret"]);
+    }
+  } finally {
+    await db.close();
+  }
 }
 
 describe.skipIf(skipDbTests)("row-level security", () => {
@@ -82,9 +108,7 @@ describe.skipIf(skipDbTests)("row-level security", () => {
 
   it("rejects writing a row for another org", async () => {
     const row = { orgId: orgA, email: "x@org-a.example", sealedRefreshToken: "sealed", historyId: 1n };
-    await expect(withOrg(db, orgB, (tx) => tx.insert(mailboxes).values(row))).rejects.toMatchObject({
-      cause: { code: "42501" },
-    });
+    await expect(withOrg(db, orgB, (tx) => tx.insert(mailboxes).values(row))).rejects.toMatchObject({ name: "DbError", code: "42501" });
   });
 
   it("does not change another org's rows", async () => {
@@ -96,12 +120,12 @@ describe.skipIf(skipDbTests)("row-level security", () => {
   it("rejects a message or vault row that points at another org's mailbox", async () => {
     await expect(
       withOrg(db, orgB, (tx) => insertNeedsReview(tx, { mailboxId: mailboxOfA, messageId: "m2", reason: "internal" })),
-    ).rejects.toMatchObject({ cause: { code: "23503" } });
+    ).rejects.toMatchObject({ name: "DbError", code: "23503" });
     await expect(
       withOrg(db, orgB, async (tx) =>
         saveTokens(tx, mailboxOfA, "t2", await loadTokens(tx, mailboxOfA, "t2", keyB), keyB),
       ),
-    ).rejects.toMatchObject({ cause: { code: "23503" } });
+    ).rejects.toMatchObject({ name: "DbError", code: "23503" });
   });
 
   it("shows nothing to the app role when no org is set", async () => {
@@ -129,6 +153,29 @@ describe.skipIf(skipDbTests)("row-level security", () => {
     expect((await currentOrgSetting(db)) || null).toBeNull();
     expect(await currentRole(db)).not.toBe("eei_app");
     expect(await withOrg(db, orgA, (tx) => messageExists(tx, mailboxOfA, "rolled-back"))).toBe(false);
+  });
+
+  it("passes the callback's own error through, even when the connection is lost too", async () => {
+    const own = new Error("boom");
+    const other = createDb(test.url);
+    try {
+      const failed = withOrg(other, orgA, async (tx) => {
+        const { rows } = await tx.execute(sql`select pg_backend_pid() as pid`);
+        await rawDb(db).execute(sql`select pg_terminate_backend(${rows[0]?.pid}::int)`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        throw own;
+      });
+      expect(await failed.catch((e: unknown) => e)).toBe(own);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("reports a refused login without the URL", async () => {
+    const url = new URL(test.url);
+    url.username = "nobody_here";
+    url.password = "url-secret";
+    await expectConnectionErrors(url.href, /^28/);
   });
 
   it("rejects an org id that is not a UUID", async () => {
@@ -163,7 +210,7 @@ describe.skipIf(skipDbTests)("row-level security", () => {
           await new Promise((resolve) => setTimeout(resolve, 100));
           await tx.execute(sql`select 1`);
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ name: "DbError", code: expect.any(String) });
       expect(await withOrg(other, orgA, async () => "ok")).toBe("ok");
     } finally {
       await other.close();
@@ -174,6 +221,16 @@ describe.skipIf(skipDbTests)("row-level security", () => {
     const extra = await Promise.all([createTestDb(), createTestDb(), createTestDb()]);
     expect(new Set(extra.map((t) => t.url)).size).toBe(3);
     await Promise.all(extra.map((t) => t.drop()));
+  });
+});
+
+describe("connection failures", () => {
+  it("reports an unreachable server without the URL", async () => {
+    await expectConnectionErrors("postgres://user:url-secret@127.0.0.1:1/db", /^ECONNREFUSED$/);
+  });
+
+  it("reports a malformed URL without repeating it", async () => {
+    await expectConnectionErrors("postgres://user:url-secret@127.0.0.1:notaport/db", /./);
   });
 });
 

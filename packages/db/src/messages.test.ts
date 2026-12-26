@@ -7,6 +7,7 @@ import { type Db, withOrg } from "./client.js";
 import { upsertMailbox } from "./mailboxes.js";
 import { insertNeedsReview, insertSanitized, messageExists } from "./messages.js";
 import { messages } from "./schema.js";
+import { expectNoLeak } from "./no-leak.test-util.js";
 import { createTestDb, skipDbTests } from "./testing.js";
 import { createOrg, getDataKey } from "./vault.js";
 
@@ -78,6 +79,14 @@ describe.skipIf(skipDbTests)("messages", () => {
     expect(await rows()).toHaveLength(1);
   });
 
+  it("keeps the message out of the error when storing it fails", async () => {
+    // Postgres text cannot hold a NUL character.
+    const failing = insert({ ...email, text: markSanitized("some body\u0000") });
+    const error: unknown = await failing.catch((e: unknown) => e);
+    expect(error).toMatchObject({ name: "DbError", code: "22021" });
+    expectNoLeak(error, ["some body", "Order for", "client.example", "hash-1"]);
+  });
+
   it("reports whether a message is stored", async () => {
     const exists = (id: string) => withOrg(db, orgId, (tx) => messageExists(tx, mailboxId, id));
     expect(await exists("m1")).toBe(false);
@@ -118,7 +127,9 @@ describe.skipIf(skipDbTests)("messages", () => {
         [column]: email[column],
       };
       await expect(withOrg(db, orgId, (tx) => tx.insert(messages).values(row))).rejects.toMatchObject({
-        cause: { code: "23514" },
+        name: "DbError",
+        code: "23514",
+        constraint: "messages_needs_review_has_no_content_check",
       });
     },
   );

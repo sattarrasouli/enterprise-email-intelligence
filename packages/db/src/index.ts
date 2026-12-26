@@ -1,4 +1,5 @@
 export { createDb, type Db, migrateDb, type OrgTx, withOrg } from "./client.js";
+export { DbError } from "./errors.js";
 export {
   advanceCursor,
   getMailbox,

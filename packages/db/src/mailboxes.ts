@@ -2,6 +2,7 @@ import { openSecret, sealSecret } from "@eei/pii";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, type OrgTx, rawDb } from "./client.js";
+import { toDbError } from "./errors.js";
 import { auditLog, mailboxes, type MailboxStatus } from "./schema.js";
 
 export type MailboxRef = { orgId: string; mailboxId: string };
@@ -24,10 +25,14 @@ const tokenContext = (email: string) => `mailbox:${email}`;
 
 /** The only cross-org read. Runs as the table owner, which row security does not restrict. */
 export async function listActiveMailboxes(db: Db): Promise<MailboxRef[]> {
-  return rawDb(db)
-    .select({ orgId: mailboxes.orgId, mailboxId: mailboxes.id })
-    .from(mailboxes)
-    .where(eq(mailboxes.status, "active"));
+  try {
+    return await rawDb(db)
+      .select({ orgId: mailboxes.orgId, mailboxId: mailboxes.id })
+      .from(mailboxes)
+      .where(eq(mailboxes.status, "active"));
+  } catch (error) {
+    throw toDbError(error);
+  }
 }
 
 /** Connects a mailbox, or reconnects it with a new token while keeping its cursor. */
