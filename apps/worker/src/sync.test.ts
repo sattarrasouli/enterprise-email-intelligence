@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { ConnectorError, type GmailClient } from "@eei/connectors";
-import { createOrg, type Db, getDataKey, getMailbox, type MailboxRef, upsertMailbox, withOrg } from "@eei/db";
+import { createOrg, type Db, getDataKey, getMailbox, type MailboxRef, markNeedsReauth, upsertMailbox, withOrg } from "@eei/db";
 import { createTestDb, skipDbTests } from "@eei/db/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IngestJob } from "./queues.js";
@@ -85,7 +85,7 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
   it("backfills once, then uses history", async () => {
     expect(await sync()).toEqual({ mode: "backfill", queued: 2 });
     expect(clientFor).toHaveBeenCalledWith("first-token");
-    expect(gmail.listMessageIds.mock.calls).toEqual([[after(MINUTE - 7 * DAY)]]);
+    expect(gmail.listMessageIds.mock.calls).toEqual([[after(-7 * DAY)]]);
     expect(gmail.listHistory).not.toHaveBeenCalled();
     expect(enqueue.mock.calls).toEqual([[jobs(["m1", "m2"])]]);
     expect(await read()).toMatchObject({ historyId: "500", backfilledAt: expect.any(Date) });
@@ -96,6 +96,11 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
     expect(gmail.listMessageIds).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenLastCalledWith(jobs(["m3"]));
     expect((await read()).historyId).toBe("600");
+  });
+
+  it("backfills from before connecting when the first sync comes much later", async () => {
+    expect((await syncAt(30 * DAY)).mode).toBe("backfill");
+    expect(gmail.listMessageIds.mock.calls).toEqual([[after(-7 * DAY)]]);
   });
 
   it("skips backfill when BACKFILL_DAYS is 0", async () => {
@@ -195,6 +200,39 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
     expect(gmail.listMessageIds).toHaveBeenLastCalledWith(after(29 * DAY));
 
     expect((await syncAt(50 * DAY + MINUTE)).mode).toBe("history");
+  });
+
+  it("keeps a new connection active when a run with the old token is refused", async () => {
+    await sync();
+    gmail.listHistory.mockImplementationOnce(async () => {
+      await connect("second-token");
+      throw new ConnectorError("auth_revoked");
+    });
+    expect(await syncAt(DAY)).toEqual({ mode: "skipped", queued: 0 });
+    expect((await read()).status).toBe("active");
+
+    expect((await syncAt(2 * DAY)).mode).toBe("history");
+    expect(clientFor).toHaveBeenLastCalledWith("second-token");
+  });
+
+  it.each([
+    ["is revoked", false],
+    ["is revoked and reconnected", true],
+  ])("lists again after a backfill during which the mailbox %s", async (_, reconnectMidway) => {
+    enqueue.mockImplementationOnce(async () => {
+      const { connectionVersion } = await read();
+      await withOrg(db, ref.orgId, (tx) => markNeedsReauth(tx, ref.mailboxId, connectionVersion));
+      if (reconnectMidway) await connect("second-token");
+    });
+    expect((await sync()).mode).toBe("backfill");
+    expect(await read()).toMatchObject({
+      status: reconnectMidway ? "active" : "needs_reauth",
+      backfilledAt: null,
+    });
+
+    if (!reconnectMidway) await connect("second-token");
+    expect((await syncAt(DAY)).mode).toBe("backfill");
+    expect(gmail.listMessageIds).toHaveBeenCalledTimes(2);
   });
 
   it("lists missed mail after reconnecting even when BACKFILL_DAYS is 0", async () => {

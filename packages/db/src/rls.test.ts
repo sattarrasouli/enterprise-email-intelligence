@@ -112,7 +112,7 @@ describe.skipIf(skipDbTests)("row-level security", () => {
   });
 
   it("does not change another org's rows", async () => {
-    await withOrg(db, orgB, (tx) => markNeedsReauth(tx, mailboxOfA));
+    await withOrg(db, orgB, (tx) => markNeedsReauth(tx, mailboxOfA, 1));
     const own = await withOrg(db, orgA, (tx) => getMailbox(tx, mailboxOfA, keyA));
     expect(own?.status).toBe("active");
   });
@@ -190,7 +190,7 @@ describe.skipIf(skipDbTests)("row-level security", () => {
     const listed = await listActiveMailboxes(db);
     expect(listed).toHaveLength(2);
     expect(listed).toEqual(expect.arrayContaining(expected));
-    await withOrg(db, orgB, (tx) => markNeedsReauth(tx, mailboxOfB));
+    await withOrg(db, orgB, (tx) => markNeedsReauth(tx, mailboxOfB, 1));
     expect(await listActiveMailboxes(db)).toEqual([expected[0]]);
   });
 

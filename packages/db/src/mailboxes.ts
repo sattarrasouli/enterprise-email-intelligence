@@ -1,5 +1,5 @@
 import { openSecret, sealSecret } from "@eei/pii";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Db, type OrgTx, rawDb } from "./client.js";
 import { toDbError } from "./errors.js";
@@ -13,6 +13,8 @@ export type Mailbox = {
   refreshToken: string;
   historyId: string;
   status: MailboxStatus;
+  /** Goes up with every reconnect. */
+  connectionVersion: number;
   createdAt: Date;
   backfilledAt: Date | null;
   lastSyncedAt: Date | null;
@@ -22,6 +24,9 @@ export type Mailbox = {
 const historyIdSchema = z.string().regex(/^\d+$/).transform(BigInt);
 
 const tokenContext = (email: string) => `mailbox:${email}`;
+
+const isConnection = (mailboxId: string, connectionVersion: number) =>
+  and(eq(mailboxes.id, mailboxId), eq(mailboxes.connectionVersion, connectionVersion));
 
 /** The only cross-org read. Runs as the table owner, which row security does not restrict. */
 export async function listActiveMailboxes(db: Db): Promise<MailboxRef[]> {
@@ -47,7 +52,12 @@ export async function upsertMailbox(
     .values({ email: input.email, sealedRefreshToken, historyId: historyIdSchema.parse(input.historyId) })
     .onConflictDoUpdate({
       target: [mailboxes.orgId, mailboxes.email],
-      set: { sealedRefreshToken, status: "active", updatedAt: sql`now()` },
+      set: {
+        sealedRefreshToken,
+        status: "active",
+        connectionVersion: sql`${mailboxes.connectionVersion} + 1`,
+        updatedAt: sql`now()`,
+      },
     })
     .returning({ mailboxId: mailboxes.id });
   if (!row) throw new Error("mailbox upsert returned no row");
@@ -64,6 +74,7 @@ export async function getMailbox(tx: OrgTx, mailboxId: string, dataKey: Buffer):
     refreshToken: openSecret(row.sealedRefreshToken, dataKey, tokenContext(row.email)),
     historyId: row.historyId.toString(),
     status: row.status,
+    connectionVersion: row.connectionVersion,
     createdAt: row.createdAt,
     backfilledAt: row.backfilledAt,
     lastSyncedAt: row.lastSyncedAt,
@@ -83,17 +94,24 @@ export async function advanceCursor(tx: OrgTx, mailboxId: string, historyId: str
     .where(eq(mailboxes.id, mailboxId));
 }
 
-export async function markBackfilled(tx: OrgTx, mailboxId: string): Promise<void> {
+/**
+ * Does nothing if the mailbox was revoked or reconnected since `connectionVersion` was read:
+ * the next sync must then backfill again.
+ */
+export async function markBackfilled(tx: OrgTx, mailboxId: string, connectionVersion: number): Promise<void> {
   await tx
     .update(mailboxes)
     .set({ backfilledAt: sql`now()`, updatedAt: sql`now()` })
-    .where(eq(mailboxes.id, mailboxId));
+    .where(and(isConnection(mailboxId, connectionVersion), eq(mailboxes.status, "active")));
 }
 
-/** Also clears the backfill mark, so mail from the disconnected gap is backfilled after reconnecting. */
-export async function markNeedsReauth(tx: OrgTx, mailboxId: string): Promise<void> {
+/**
+ * Also clears the backfill mark, so mail from the disconnected gap is backfilled after reconnecting.
+ * Does nothing if the mailbox was reconnected since `connectionVersion` was read.
+ */
+export async function markNeedsReauth(tx: OrgTx, mailboxId: string, connectionVersion: number): Promise<void> {
   await tx
     .update(mailboxes)
     .set({ status: "needs_reauth", backfilledAt: null, updatedAt: sql`now()` })
-    .where(eq(mailboxes.id, mailboxId));
+    .where(isConnection(mailboxId, connectionVersion));
 }

@@ -15,6 +15,13 @@
       "when": 1798305560024,
       "tag": "0001_app_role",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798307137031,
+      "tag": "0002_connection_version",
+      "breakpoints": true
     }
   ]
 }

@@ -4,6 +4,7 @@ import {
   bigint,
   check,
   foreignKey,
+  integer,
   jsonb,
   pgPolicy,
   pgTable,
@@ -67,6 +68,8 @@ export const mailboxes = pgTable(
     // bigint mode: history ids can exceed 2^53.
     historyId: bigint("history_id", { mode: "bigint" }).notNull(),
     status: text("status", { enum: MAILBOX_STATUSES }).notNull().default("active"),
+    /** Counts connects, so work started under an older token cannot change the state of a newer one. */
+    connectionVersion: integer("connection_version").notNull().default(1),
     backfilledAt: timestamptz("backfilled_at"),
     lastSyncedAt: timestamptz("last_synced_at"),
     createdAt: createdAt(),

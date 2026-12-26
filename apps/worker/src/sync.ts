@@ -50,7 +50,7 @@ export async function syncMailbox(deps: SyncDeps, ref: MailboxRef): Promise<Sync
     found = await findNewMail(deps.clientFor(mailbox.refreshToken), mailbox, deps.backfillDays, startedAt);
   } catch (error) {
     if (!hasCode(error, "auth_revoked")) throw error;
-    await withOrg(db, ref.orgId, (tx) => markNeedsReauth(tx, ref.mailboxId));
+    await withOrg(db, ref.orgId, (tx) => markNeedsReauth(tx, ref.mailboxId, mailbox.connectionVersion));
     return { mode: "skipped", queued: 0 };
   }
 
@@ -62,7 +62,9 @@ export async function syncMailbox(deps: SyncDeps, ref: MailboxRef): Promise<Sync
 
   await withOrg(db, ref.orgId, async (tx) => {
     await advanceCursor(tx, ref.mailboxId, historyId, startedAt);
-    if (mode !== "history" || !mailbox.backfilledAt) await markBackfilled(tx, ref.mailboxId);
+    if (mode !== "history" || !mailbox.backfilledAt) {
+      await markBackfilled(tx, ref.mailboxId, mailbox.connectionVersion);
+    }
   });
   return { mode, queued: messageIds.length };
 }
@@ -91,15 +93,12 @@ async function findNewMail(
 
 /** Where to list from when history cannot be used, in milliseconds since the epoch. */
 function listStart({ createdAt, lastSyncedAt }: Mailbox, backfillDays: number, startedAt: Date): number {
-  const connected = createdAt.getTime();
-  const windowStart = startedAt.getTime() - backfillDays * DAY_MS;
-  if (!lastSyncedAt) {
-    // Reached with 0 days only when history expired before the first sync: mail since connecting is still owed.
-    return backfillDays === 0 ? connected : windowStart;
-  }
+  const windowMs = backfillDays * DAY_MS;
+  // Counted from connecting, not from now: the first sync may come much later.
+  const earliest = createdAt.getTime() - windowMs;
+  if (!lastSyncedAt) return earliest;
   // A day of overlap covers mail that Gmail listed late; ingest ignores repeats.
-  const start = Math.min(lastSyncedAt.getTime() - DAY_MS, windowStart);
-  return Math.max(start, connected - backfillDays * DAY_MS);
+  return Math.max(earliest, Math.min(lastSyncedAt.getTime() - DAY_MS, startedAt.getTime() - windowMs));
 }
 
 async function listSince(client: GmailClient, fromMs: number): Promise<{ messageIds: string[]; historyId: string }> {
