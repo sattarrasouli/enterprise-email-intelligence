@@ -1,6 +1,13 @@
 import { type Address, type RawEmail, RawEmailSchema } from "@eei/core";
 import { convert, type HtmlToTextOptions } from "html-to-text";
-import { type AddressObject, type EmailAddress, type ParsedMail, simpleParser } from "mailparser";
+import { finished } from "node:stream/promises";
+import {
+  type AddressObject,
+  type AttachmentStream,
+  type EmailAddress,
+  MailParser,
+  type MessageText,
+} from "mailparser";
 import { z } from "zod";
 import { ConnectorError } from "./errors.js";
 import { cleanText, stripNul } from "./text.js";
@@ -39,9 +46,55 @@ const HTML_OPTIONS: HtmlToTextOptions = {
   ],
 };
 
-function body(mail: ParsedMail): string {
-  if (mail.text?.trim()) return mail.text;
-  return mail.html ? convert(mail.html, HTML_OPTIONS) : "";
+/** The parts of MailParser's internal MIME tree that are read here; its typings leave them out. */
+type MimeNode = { contentType: string; textContent?: string; children: MimeNode[] };
+type ParserInternals = { tree: MimeNode; getTextContent(): MessageText };
+
+const hasPlainText = (node: MimeNode): boolean =>
+  (node.contentType === "text/plain" && !!node.textContent?.trim()) || node.children.some(hasPlainText);
+
+/**
+ * Turns every HTML part that no plain text alternative covers into a plain text part, so MailParser
+ * keeps it in document order. Attachments have no `textContent` and are never touched.
+ */
+function convertUncoveredHtml(node: MimeNode, covered = false): void {
+  const skip = covered || (node.contentType === "multipart/alternative" && hasPlainText(node));
+  if (!skip && node.contentType === "text/html" && node.textContent) {
+    node.contentType = "text/plain";
+    node.textContent = convert(node.textContent, HTML_OPTIONS);
+  }
+  for (const child of node.children) convertUncoveredHtml(child, skip);
+}
+
+type AttachmentMeta = { filename: string | undefined; contentType: string };
+
+/**
+ * `simpleParser` cannot choose the HTML conversion part by part (its own only runs beside some text
+ * parts, and wraps lines), so this drives MailParser itself. Attachment content is discarded unread.
+ */
+async function readMime(raw: Buffer) {
+  const parser = new MailParser({ skipHtmlToText: true, skipTextToHtml: true, checksumAlgo: false });
+  const internals = parser as unknown as ParserInternals;
+  const assemble = internals.getTextContent.bind(parser);
+  internals.getTextContent = () => {
+    convertUncoveredHtml(internals.tree);
+    return assemble();
+  };
+
+  let text = "";
+  const attachments: AttachmentMeta[] = [];
+  parser.end(raw);
+  for await (const data of parser as AsyncIterable<AttachmentStream | MessageText>) {
+    if (data.type === "text") {
+      text = data.text ?? "";
+    } else {
+      attachments.push({ filename: data.filename, contentType: data.contentType });
+      await finished(data.content.resume());
+      data.release?.();
+    }
+  }
+  const { subject, from, to, cc } = parser;
+  return { subject, from, to, cc, text: text.trim(), attachments };
 }
 
 const flatten = (entries: readonly EmailAddress[]): EmailAddress[] =>
@@ -60,7 +113,7 @@ function addresses(header: AddressObject | AddressObject[] | undefined): Address
 
 const oneLine = (s: string): string => stripNul(s).replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim();
 
-function attachmentLine({ filename, contentType }: ParsedMail["attachments"][number]): string {
+function attachmentLine({ filename, contentType }: AttachmentMeta): string {
   // `_` is a word character to name matching, which would hide "Marco_Rossi" from it.
   const name = oneLine((filename ?? "").replaceAll("_", " "));
   return `Attachment: ${name || "unnamed"} (${oneLine(contentType)})`;
@@ -68,12 +121,8 @@ function attachmentLine({ filename, contentType }: ParsedMail["attachments"][num
 
 async function toRawEmail(mailboxId: string, input: GmailMessage): Promise<RawEmail> {
   const m = GmailMessageSchema.parse(input);
-  const mail = await simpleParser(Buffer.from(m.raw, "base64url"), {
-    skipHtmlToText: true,
-    skipTextToHtml: true,
-    skipImageLinks: true,
-  });
-  const text = [cleanText(body(mail)), ...mail.attachments.map(attachmentLine)];
+  const mail = await readMime(Buffer.from(m.raw, "base64url"));
+  const text = [cleanText(mail.text), ...mail.attachments.map(attachmentLine)];
   return RawEmailSchema.parse({
     mailboxId: stripNul(mailboxId),
     messageId: stripNul(m.id),

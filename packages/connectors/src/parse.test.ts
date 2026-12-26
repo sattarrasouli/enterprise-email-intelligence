@@ -107,6 +107,68 @@ describe("parseGmailMessage", () => {
     expect(email.text).toMatch(/^Prima\n+Dopo$/);
   });
 
+  const mixed = (...parts: string[][]) =>
+    parse(...HEADERS, "Content-Type: multipart/mixed; boundary=mix", "", ...parts.flat(), "--mix--", "");
+
+  const HTML =
+    '<style>p { color: red }</style><script>var secret = 1;</script><h1>Offerta</h1>' +
+    '<img src="https://x.example/pixel.png" alt="pixel"><p><a href="https://x.example/cv?id=1">profilo</a></p>';
+  const footer = part("mix", "text/plain", "Lista di discussione");
+
+  it("keeps an HTML body next to a plain text footer, in document order", async () => {
+    const email = await mixed(part("mix", "text/html", HTML), footer);
+    expect(email.text).toMatch(/^Offerta\n+profilo \[https:\/\/x\.example\/cv\]\n+Lista di discussione$/);
+    expect(email.text).not.toMatch(/<|color|secret|pixel/);
+  });
+
+  it("keeps an HTML body inside an alternative that has no plain text", async () => {
+    const email = await mixed(
+      [
+        "--mix",
+        "Content-Type: multipart/alternative; boundary=alt",
+        "",
+        ...part("alt", "text/html", HTML),
+        "--alt--",
+      ],
+      footer,
+    );
+    expect(email.text.replace(/\n+/g, "\n")).toBe("Offerta\nprofilo [https://x.example/cv]\nLista di discussione");
+  });
+
+  it.each(["text/html", "multipart/related"])(
+    "takes the plain alternative and the footer, not the HTML version (HTML in %s)",
+    async (wrapper) => {
+      const html = part("alt", "text/html", "<p>versione HTML</p>");
+      const related = [
+        "--alt",
+        "Content-Type: multipart/related; boundary=rel",
+        "",
+        ...part("rel", "text/html", "<p>versione HTML</p>"),
+        "--rel--",
+      ];
+      const email = await mixed(
+        [
+          "--mix",
+          "Content-Type: multipart/alternative; boundary=alt",
+          "",
+          ...part("alt", "text/plain", "versione semplice"),
+          ...(wrapper === "text/html" ? html : related),
+          "--alt--",
+        ],
+        footer,
+      );
+      expect(email.text).toMatch(/^versione semplice\n+Lista di discussione$/);
+    },
+  );
+
+  it("never puts the content of attached text files into the text", async () => {
+    const email = await withAttachments(
+      part("mix", "text/plain", "SEGRETO uno", 'Content-Disposition: attachment; filename="note.txt"'),
+      part("mix", "text/html", "<p>SEGRETO due</p>", 'Content-Disposition: attachment; filename="page.html"'),
+    );
+    expect(email.text).toBe("In allegato.\nAttachment: note.txt (text/plain)\nAttachment: page.html (text/html)");
+  });
+
   it("decodes ISO-8859-1 quoted-printable", async () => {
     const email = await parse(
       ...HEADERS,
