@@ -60,11 +60,24 @@ describe("pattern detector", () => {
     expect(() => createPatternDetector({ defaultPhoneCountry: "ZZ" })).toThrow();
     expect(() => detectDirectPatterns("x", "ZZ")).toThrow();
   });
-  it("processes a long no-@ run quickly", () => {
-    const t = "a".repeat(50_000);
-    const start = performance.now();
-    detectDirectPatterns(t, "IT");
-    expect(performance.now() - start).toBeLessThan(100);
+  it("scales linearly on a long no-@ run", () => {
+    const time = (t: string) => {
+      const start = performance.now();
+      detectDirectPatterns(t, "IT");
+      return performance.now() - start;
+    };
+    const small = "a".repeat(5_000);
+    const large = "a".repeat(20_000);
+    time(large); // warm-up
+    let fastestSmall = Infinity;
+    let fastestLarge = Infinity;
+    // The fastest of several alternating runs filters out machine load.
+    for (let i = 0; i < 7; i++) {
+      fastestSmall = Math.min(fastestSmall, time(small));
+      fastestLarge = Math.min(fastestLarge, time(large));
+    }
+    // 4x the input costs about 4x when linear and 16x when backtracking is quadratic.
+    expect(fastestLarge / fastestSmall).toBeLessThan(10);
   });
   it("detects CARD only when Luhn passes", async () => {
     expect(await spans("card 4111 1111 1111 1111", "CARD")).toEqual(["4111 1111 1111 1111"]);
