@@ -11,7 +11,14 @@ export {
   markNeedsReauth,
   upsertMailbox,
 } from "./mailboxes.js";
-export { insertNeedsReview, insertNeedsReviewIfPending, insertSanitized, messageExists } from "./messages.js";
+export {
+  finishIfStored,
+  insertNeedsReview,
+  insertNeedsReviewIfPending,
+  insertSanitized,
+  messageExists,
+  retryReviewed,
+} from "./messages.js";
 export { addPending, listPending, removePending } from "./pending.js";
 export type { ReviewReason } from "./schema.js";
 export { checkDatabase, type DatabaseCheck, type MailboxOverview, mailboxStatus } from "./status.js";

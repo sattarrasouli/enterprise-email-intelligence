@@ -93,6 +93,26 @@ describe("sanitizer", () => {
     expect(r).not.toHaveProperty("email");
   });
 
+  it("gives a detector its time limit once per 6,000-character chunk", async () => {
+    const steady: Detector = {
+      name: "steady",
+      detect: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return [];
+      },
+    };
+    const s = createSanitizer([steady], { ...OPTS, detectorTimeoutMs: 100 });
+    const run = (length: number) => s.sanitize(email({ text: "word ".repeat(length / 5) }), new ThreadTokens());
+    expect(await run(5_000)).toMatchObject({ ok: false, reason: "detector_timeout" });
+    expect(await run(20_000)).toMatchObject({ ok: true });
+  });
+
+  it("does not turn a very long time limit into none", async () => {
+    const steady: Detector = { name: "steady", detect: () => new Promise((r) => setTimeout(() => r([]), 50)) };
+    const s = createSanitizer([steady], { ...OPTS, detectorTimeoutMs: 2 ** 31 - 1 });
+    expect(await s.sanitize(email({ text: "word ".repeat(4_000) }), new ThreadTokens())).toMatchObject({ ok: true });
+  });
+
   it("aborts a timed-out detector and ignores its late result", async () => {
     let signal: AbortSignal | undefined;
     let settled = false;

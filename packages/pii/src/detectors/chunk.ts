@@ -3,6 +3,7 @@ export type TextChunk = { offset: number; text: string };
 /** How far forward an overlap start may move to land on a word boundary. */
 const SNAP_SLACK = 20;
 const MAX_SPLIT_DEPTH = 32;
+const CONTEXTUAL_CHUNK_CHARS = 6000;
 
 const isHigh = (c: number): boolean => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff;
@@ -30,6 +31,12 @@ function overlapStart(text: string, end: number, overlap: number, floor: number)
   }
   return splitsPair(text, s) ? s + 1 : s;
 }
+
+/**
+ * What the contextual detector gives the local model at a time. The sanitizer allows every detector its
+ * time limit once per chunk, because the model's time grows with the length of the text.
+ */
+export const contextualChunks = (text: string): TextChunk[] => chunkText(text, CONTEXTUAL_CHUNK_CHARS, 200);
 
 /**
  * Splits text into chunks of at most `maxChars` (one more if needed to keep a surrogate pair whole),

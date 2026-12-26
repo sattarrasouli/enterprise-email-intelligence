@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { ConnectorError } from "@eei/connectors";
-import type { MailboxRef } from "@eei/db";
+import { type MailboxRef, retryReviewed, withOrg } from "@eei/db";
 import { skipDbTests } from "@eei/db/testing";
 import type { Detector } from "@eei/pii";
 import { Redis } from "ioredis";
@@ -255,6 +255,31 @@ describe.skipIf(skip)("startWorker", () => {
       expect(await database.rows(ref)).toMatchObject([{ status: "sanitized" }]);
     }, 10_000);
     expect(await database.pending(ref)).toEqual([]);
+  });
+
+  it("stores a message that went to review during an outage after a retry", async () => {
+    const owner = account("owner@acme.example");
+    const ref = await connect(owner);
+    let down = false;
+    const model: Detector = {
+      name: "model",
+      detect: async () => {
+        if (down) throw new Error("the model is not running");
+        return [];
+      },
+    };
+    await start({}, [patterns, model]);
+    down = true;
+    owner.receive(gmailMessage("a1"));
+    await eventually(async () => {
+      // Skips the wait before the next attempt.
+      for (const job of await queues.ingest.getDelayed()) await job.promote().catch(() => {});
+      expect(await database.rows(ref)).toMatchObject([{ status: "needs_review", review_reason: "detector_failed" }]);
+    }, 10_000);
+
+    down = false;
+    expect(await withOrg(database.db, ref.orgId, (tx) => retryReviewed(tx))).toBe(1);
+    await expectStored(ref, ["a1"]);
   });
 
   it("stop() finishes the running job and closes connections", async () => {

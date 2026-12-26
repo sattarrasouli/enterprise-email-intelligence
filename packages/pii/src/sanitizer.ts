@@ -11,6 +11,7 @@ import {
 import { markSanitized } from "@eei/core/internal";
 import { z } from "zod";
 import type { Detector } from "./detector.js";
+import { contextualChunks } from "./detectors/chunk.js";
 import { detectDirectPatterns } from "./detectors/patterns.js";
 import { generalize, type GeneralizeLevel } from "./generalize.js";
 import { headerDetections } from "./headers.js";
@@ -18,9 +19,12 @@ import { mergeDetections } from "./merge.js";
 import { ThreadTokens } from "./tokens.js";
 
 const SEPARATOR = "\n\n";
+/** setTimeout turns anything longer into 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const OptionsSchema = z.object({
   level: z.enum(["standard", "strict"]),
+  /** How long each detector may take per 6,000-character chunk of the text. */
   detectorTimeoutMs: z.number().int().positive(),
   defaultPhoneCountry: z.string(),
   orgDomains: z.array(z.string()),
@@ -159,7 +163,9 @@ export function createSanitizer(detectorList: Detector[], options: SanitizerOpti
       }
       const email = parsed.data;
       const combined = email.subject + SEPARATOR + email.text;
-      const outcomes = await Promise.all(detectors.map((d) => runDetector(d, combined, opts.detectorTimeoutMs)));
+      const chunks = Math.max(1, contextualChunks(combined).length);
+      const timeoutMs = Math.min(opts.detectorTimeoutMs * chunks, MAX_TIMER_MS);
+      const outcomes = await Promise.all(detectors.map((d) => runDetector(d, combined, timeoutMs)));
       const detectionLists: Detection[][] = [];
       let timedOut: string | undefined;
       for (const [i, outcome] of outcomes.entries()) {

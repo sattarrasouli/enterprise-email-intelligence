@@ -57,13 +57,14 @@ Copy `.env.example` to `.env` in the repository root and fill in:
 | `LLM_SANITIZE` | A model that runs locally, such as `ollama:llama3.2:3b` |
 | `ORG_DOMAINS` | Your company's mail domains, separated by commas |
 | `BACKFILL_DAYS` | See [Backfill](#backfill). Start with a small value, such as `1` |
-| `PII_DETECTOR_TIMEOUT_MS` | How long each detector may take per message, in milliseconds; 20000 (20 seconds) by default |
+| `PII_DETECTOR_TIMEOUT_MS` | How long each detector may take per 6,000-character chunk of a message, in milliseconds; 20000 (20 seconds) by default |
 
 `PII_DETECTOR_TIMEOUT_MS` matters most for the local model, which can be slow
-without a graphics card. A message that exceeds it five times becomes
-`needs_review` and cannot be processed again yet. At startup the worker tries each
-detector on a text of about 3,000 characters with this limit and refuses to start
-if it is too slow. Longer mail can take longer than that check, and so can several
+without a graphics card. A longer message gets the limit once per chunk: about
+20,000 characters make 4 chunks, so 80 seconds by default. A message whose last of
+five attempts exceeds the limit becomes `needs_review`. At startup the worker tries
+each detector on a text of about 3,000 characters with this limit and refuses to
+start if it is too slow. A full chunk takes longer than that check, and so do several
 messages at once (`INGEST_CONCURRENCY`, 2 by default), so leave a wide margin.
 
 Keep a copy of `VAULT_MASTER_KEY` somewhere safe. Without it the stored refresh
@@ -96,7 +97,7 @@ before it exits, for at most 2 minutes. Run one worker per database and Redis.
 
 For the first try, set `BACKFILL_DAYS=1` before the mailbox is synced for the first
 time, then check the status. If messages end up as `detector_timeout`, stop the
-worker and raise the limit before more mail is written off. Days left out of the
+worker, raise the limit, start it again and run `pnpm mailbox:retry`. Days left out of the
 first backfill cannot be added later yet.
 
 ## 5. Check the status
@@ -129,13 +130,25 @@ were pending are then stored, and the sync continues where it stopped.
 ### needs_review
 
 The message could not be sanitized safely, so only its ID and a reason are stored,
-never its text. The message itself is still in Gmail. There is no command to
-process it again yet.
+never its text. The message itself is still in Gmail. Correct the cause first, then
+have the messages processed again:
+
+```bash
+pnpm mailbox:retry                # every mailbox
+pnpm mailbox:retry <mailbox ID>   # one mailbox; mailbox:status prints the IDs
+```
+
+It makes the messages `pending` again and prints how many. The next sync queues them,
+so the worker has to be running, but it need not be restarted for this. Sanitized
+messages are not touched. Use it after an outage of Ollama, after raising
+`PII_DETECTOR_TIMEOUT_MS` (restart the worker for that), or after an update that
+improves the detectors or the parser. Without such a change the same messages come back
+to `needs_review`.
 
 | Reason | Meaning |
 |---|---|
-| `detector_failed` | A detector kept failing, for example because Ollama was down |
-| `detector_timeout` | A detector took longer than `PII_DETECTOR_TIMEOUT_MS` on all five attempts. Raise it, or use a smaller or faster model |
+| `detector_failed` | A detector failed on the last of five attempts, for example because Ollama was down |
+| `detector_timeout` | A detector exceeded its time limit on the last of five attempts. Raise `PII_DETECTOR_TIMEOUT_MS`, or use a smaller or faster model |
 | `tripwire` | Personal data was still found after sanitizing |
 | `parse_failed`, `invalid_input` | The message could not be read |
 | `internal` | Another failure, such as a job that crashed repeatedly |

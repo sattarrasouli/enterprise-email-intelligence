@@ -3,6 +3,7 @@ import { type GmailClient, type GmailMessage, parseGmailMessage } from "@eei/con
 import type { RawEmail } from "@eei/core";
 import {
   type Db,
+  finishIfStored,
   getDataKey,
   getMailbox,
   insertNeedsReview,
@@ -11,7 +12,6 @@ import {
   lockThread,
   type Mailbox,
   markNeedsReauth,
-  messageExists,
   removePending,
   type ReviewReason,
   saveTokens,
@@ -94,10 +94,7 @@ async function openMailbox(
   { orgId, mailboxId, messageId }: IngestJob,
 ): Promise<{ mailbox: Mailbox; dataKey: Buffer } | null> {
   return withOrg(db, orgId, async (tx) => {
-    if (await messageExists(tx, mailboxId, messageId)) {
-      await removePending(tx, mailboxId, messageId);
-      return null;
-    }
+    if (await finishIfStored(tx, mailboxId, messageId)) return null;
     const dataKey = await getDataKey(tx, masterKey);
     const mailbox = await getMailbox(tx, mailboxId, dataKey);
     return mailbox?.status === "active" ? { mailbox, dataKey } : null;

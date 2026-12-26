@@ -57,7 +57,7 @@ export interface ProbeLimits {
 
 export const probeLimits = ({ pii }: AppConfig): ProbeLimits => ({
   firstMs: Math.max(MIN_PROBE_TIMEOUT_MS, pii.detectorTimeoutMs),
-  // The limit each message gets later.
+  // The limit a text of this length, which fits in one chunk, gets later.
   typicalMs: pii.detectorTimeoutMs,
 });
 

@@ -17,6 +17,7 @@
     "db:migrate": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js db:migrate",
     "mailbox:connect": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js mailbox:connect",
     "mailbox:status": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js mailbox:status",
+    "mailbox:retry": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js mailbox:retry",
     "eval:pii": "turbo run eval:pii --filter=@eei/eval --log-prefix=none",
     "eval:pii:ci": "turbo run eval:pii:ci --filter=@eei/eval --log-prefix=none"
   },

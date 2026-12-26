@@ -8,6 +8,7 @@ import {
   type MailboxRef,
   mailboxStatus,
   migrateDb,
+  retryReviewed,
   upsertMailbox,
   withOrg,
 } from "@eei/db";
@@ -108,7 +109,12 @@ export interface CliIo {
   err(line: string): void;
 }
 
-const COMMANDS: Record<string, (config: WorkerConfig, io: CliIo) => Promise<void>> = {
+type Command = (config: WorkerConfig, io: CliIo, arg?: string) => Promise<void>;
+
+/** The names of the optional arguments, by command. */
+const ARGUMENTS: Record<string, string> = { "mailbox:retry": "mailbox ID" };
+
+const COMMANDS: Record<string, Command> = {
   async "db:migrate"(config, io) {
     await migrateDb(config.databaseUrl);
     io.out("The database is up to date.");
@@ -131,7 +137,24 @@ const COMMANDS: Record<string, (config: WorkerConfig, io: CliIo) => Promise<void
     if (mailboxes.length === 0) io.out("No mailbox is connected. Run: pnpm mailbox:connect");
     for (const mailbox of mailboxes) for (const line of formatStatus(mailbox)) io.out(line);
   },
+
+  async "mailbox:retry"({ databaseUrl }, io, mailboxId) {
+    const count = await withDatabase(databaseUrl, (db) => retryReview(db, mailboxId));
+    io.out(`Messages to process again: ${count}`);
+  },
 };
+
+/** Makes `needs_review` messages of every org, or of one mailbox, pending again; the next sync queues them. */
+async function retryReview(db: Db, mailboxId?: string): Promise<number> {
+  if (mailboxId !== undefined) {
+    const mailbox = (await mailboxStatus(db)).find((box) => box.mailboxId === mailboxId.toLowerCase());
+    if (!mailbox) throw new UserError("There is no mailbox with this ID. Run: pnpm mailbox:status");
+    return withOrg(db, mailbox.orgId, (tx) => retryReviewed(tx, mailbox.mailboxId));
+  }
+  let count = 0;
+  for (const orgId of await listOrgIds(db)) count += await withOrg(db, orgId, (tx) => retryReviewed(tx));
+  return count;
+}
 
 async function withDatabase<T>(url: string, fn: (db: Db) => Promise<T>): Promise<T> {
   const db = await openDatabase(url);
@@ -146,12 +169,13 @@ async function withDatabase<T>(url: string, fn: (db: Db) => Promise<T>): Promise
 export async function runCli(argv: string[], env: Record<string, string | undefined>, io: CliIo): Promise<number> {
   const [name = "", ...rest] = argv;
   const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
-  if (!command || rest.length > 0) {
-    io.err(`usage: cli <${Object.keys(COMMANDS).join(" | ")}>`);
+  if (!command || rest.length > (name in ARGUMENTS ? 1 : 0)) {
+    const usage = Object.keys(COMMANDS).map((key) => (ARGUMENTS[key] ? `${key} [${ARGUMENTS[key]}]` : key));
+    io.err(`usage: cli <${usage.join(" | ")}>`);
     return 2;
   }
   try {
-    await command(loadWorkerConfig(env), io);
+    await command(loadWorkerConfig(env), io, rest[0]);
     return 0;
   } catch (error) {
     io.err(`error: ${describeError(error)}`);

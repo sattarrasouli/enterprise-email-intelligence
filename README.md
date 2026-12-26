@@ -64,8 +64,8 @@ LLM_SANITIZE=ollama:llama3.2:3b VAULT_MASTER_KEY=$(openssl rand -base64 32) \
   EEI_MODEL_CACHE=.cache/models pnpm eval:pii
 ```
 
-`PII_DETECTOR_TIMEOUT_MS` (default 20000) sets the per-detector timeout for the
-sanitizer and the eval's startup probe (both eval tasks pass it through Turbo;
+`PII_DETECTOR_TIMEOUT_MS` (default 20000) sets the time each detector may take per
+6,000-character chunk of a message, and the limit of the eval's startup probe (both eval tasks pass it through Turbo;
 CI sets 120000 so a cold-cache model download fits in the probe). Reports are written to
 `packages/eval/reports/` and hold scores and run metadata only, never email text.
 
@@ -79,6 +79,7 @@ pnpm db:migrate        # create or update the tables
 pnpm mailbox:connect   # sign in with Google in the browser
 pnpm worker            # sync and ingest until Ctrl-C
 pnpm mailbox:status    # message counts per mailbox, no addresses
+pnpm mailbox:retry     # process the needs_review messages again
 ```
 
 Mail is polled every 2 minutes. An optional Pub/Sub pull subscription makes syncs start sooner; see
@@ -171,9 +172,8 @@ in both runs; the detectors have not been tuned to this corpus yet.
 - Gmail ingest has only run against a stand-in for Google, not a real mailbox, and
   the worker has not run with a real Ollama model yet. No speed or latency has
   been measured. A local model that is too slow for a message sends it to
-  `needs_review`; see `PII_DETECTOR_TIMEOUT_MS` in the
+  `needs_review`, from where `pnpm mailbox:retry` takes it back; see `PII_DETECTOR_TIMEOUT_MS` in the
   [runbook](docs/runbook-gmail.md#3-settings).
-- A message stored as `needs_review` cannot be processed again yet.
 - The CI numbers use patterns + NER only. The detectors were tuned while
   looking at seed 1, so the seed 7 held-out run is the fairer estimate.
 - Without the local LLM stage, PERSON recall is about 0.98 per language (held-out
