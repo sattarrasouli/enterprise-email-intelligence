@@ -8,7 +8,7 @@ import { isQueryError, toDbError } from "./errors.js";
 
 const RAW = Symbol("raw");
 // Resolves from both src/ and dist/.
-const MIGRATIONS_FOLDER = fileURLToPath(new URL("../migrations", import.meta.url));
+export const MIGRATIONS_FOLDER = fileURLToPath(new URL("../migrations", import.meta.url));
 
 const orgIdSchema = z.uuid();
 
@@ -21,7 +21,7 @@ export type Db = {
 /** A transaction limited to one org by row-level security. */
 export type OrgTx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
 
-/** `url` must log in as the role that ran the migrations: `listActiveMailboxes` relies on table ownership. */
+/** `url` must log in as the role that ran the migrations: reads that span orgs rely on table ownership. */
 export function createDb(url: string): Db {
   const pool = new pg.Pool({ connectionString: url });
   // Without listeners a dropped connection, idle or checked out, crashes the process.

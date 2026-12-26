@@ -25,7 +25,7 @@ const historyIdSchema = z.string().regex(/^\d+$/).transform(BigInt);
 
 const tokenContext = (email: string) => `mailbox:${email}`;
 
-/** The only cross-org read. Runs as the table owner, which row security does not restrict. */
+/** Spans all orgs. Runs as the table owner, which row security does not restrict. */
 export async function listActiveMailboxes(db: Db): Promise<MailboxRef[]> {
   try {
     return await rawDb(db)

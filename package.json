@@ -4,7 +4,7 @@
   "type": "module",
   "packageManager": "pnpm@12.9.1",
   "engines": {
-    "node": ">=24"
+    "node": ">=24.2"
   },
   "scripts": {
     "build": "turbo run build",
@@ -12,6 +12,11 @@
     "test:local": "scripts/with-test-services.sh pnpm test",
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
+    "build:worker": "turbo run build --filter=@eei/worker --output-logs=errors-only",
+    "worker": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/main.js",
+    "db:migrate": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js db:migrate",
+    "mailbox:connect": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js mailbox:connect",
+    "mailbox:status": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js mailbox:status",
     "eval:pii": "turbo run eval:pii --filter=@eei/eval --log-prefix=none",
     "eval:pii:ci": "turbo run eval:pii:ci --filter=@eei/eval --log-prefix=none"
   },

@@ -1,0 +1,152 @@
+# Runbook: Gmail ingest
+
+How to connect a Gmail mailbox and run the worker on your own machine or server.
+The worker reads new mail, removes personal data locally and stores only the
+sanitized result in Postgres.
+
+Not tried against real Google yet: the automated tests use a stand-in for Gmail.
+The steps in Google's console follow Google's documentation as read on 2026-12-26.
+
+## 1. What you need
+
+- Node 24.2 or newer, pnpm 12, Postgres and Redis. CI uses Postgres 18 and Redis 8.
+- [Ollama](https://ollama.com) for the local model.
+- A Google account that may create a Google Cloud project.
+
+**Do not expose Postgres or Redis to the internet.** Let them listen on
+`127.0.0.1` or a private network only, and give both a password on a shared
+network. Postgres holds the sanitized mail and the encrypted tokens; anyone who
+can write to Redis can queue jobs. The worker needs no inbound port itself.
+
+## 2. Google Cloud
+
+1. Create a project in the [Google Cloud console](https://console.cloud.google.com/).
+2. Enable the **Gmail API** for it.
+3. Open **Google Auth platform** and set up the consent screen. Under **Audience**
+   choose:
+   - **Internal** for a mailbox in your own Google Workspace organization. This is
+     the right choice for a company mailbox.
+   - **External** for a personal Gmail account. Leave the publishing status on
+     **Testing** and add the mailbox's address as a **test user**.
+4. Under **Clients**, create a client with application type **Desktop app**. Copy
+   its client ID and client secret.
+
+An external app in **Testing** gets refresh tokens that
+[expire after 7 days](https://developers.google.com/identity/protocols/oauth2#expiration).
+The mailbox then becomes `needs_reauth` every week and has to be connected again.
+Internal apps do not have this limit.
+
+The worker asks for one permission, `gmail.readonly`. It cannot send, change or
+delete mail.
+
+## 3. Settings
+
+Copy `.env.example` to `.env` in the repository root and fill in:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | `postgres://` URL. Use the same login role for migrating and running |
+| `REDIS_URL` | `redis://` or `rediss://` URL |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | From step 2 |
+| `VAULT_MASTER_KEY` | Output of `openssl rand -base64 32` |
+| `LLM_SANITIZE` | A model that runs locally, such as `ollama:llama3.2:3b` |
+| `ORG_DOMAINS` | Your company's mail domains, separated by commas |
+| `BACKFILL_DAYS` | See [Backfill](#backfill) |
+
+Keep a copy of `VAULT_MASTER_KEY` somewhere safe. Without it the stored refresh
+tokens and name maps cannot be decrypted, and it cannot be replaced yet. Never
+commit `.env`.
+
+## 4. First start
+
+The role that runs the migrations must be allowed to create a role, because they
+create `eei_app`, which the row-level security rules use.
+
+```bash
+ollama pull llama3.2:3b   # the model named in LLM_SANITIZE
+pnpm install
+pnpm db:migrate           # again after every update; safe to repeat
+pnpm mailbox:connect
+pnpm worker
+```
+
+`mailbox:connect` prints the address of Google's consent page. Open it in a
+browser **on the same computer**, because Google sends the answer to `127.0.0.1`.
+Sign in as the mailbox owner and allow access. It waits up to 10 minutes; Ctrl-C
+cancels. If you cancel, nothing is stored. When it is done it prints the
+mailbox's ID.
+
+`worker` checks the detectors, the database and Redis, and then syncs at once and
+every `SYNC_INTERVAL_MS` (2 minutes by default). The first start downloads a
+language model of about 135 MB. Ctrl-C or `SIGTERM` lets running jobs finish
+before it exits, for at most 2 minutes. Run one worker per database and Redis.
+
+## 5. Check the status
+
+```bash
+pnpm mailbox:status
+```
+
+It prints the state of each mailbox, the time of its last sync and message counts.
+It never prints an address or any text.
+
+| Line | Meaning |
+|---|---|
+| `status active` | The mailbox is being synced |
+| `status needs_reauth` | Google no longer accepts the stored token |
+| `sanitized` | Messages stored with personal data removed |
+| `needs_review` | Messages that could not be sanitized, by reason |
+| `pending` | Messages found but not stored yet |
+
+### needs_reauth
+
+The token expired (see the 7 days above), the owner removed the app's access, or
+the owner changed their password. Google lists
+[further reasons](https://developers.google.com/identity/protocols/oauth2#expiration).
+Syncing of this mailbox stops; other mailboxes continue. Run
+`pnpm mailbox:connect` again and sign in with the **same** Google account; another
+account is added as a second mailbox. The worker can keep running. Messages that
+were pending are then stored, and the sync continues where it stopped.
+
+### needs_review
+
+The message could not be sanitized safely, so only its ID and a reason are stored,
+never its text. The message itself is still in Gmail. There is no command to
+process it again yet.
+
+| Reason | Meaning |
+|---|---|
+| `detector_failed`, `detector_timeout` | A detector kept failing or was too slow, for example because Ollama was down |
+| `tripwire` | Personal data was still found after sanitizing |
+| `parse_failed`, `invalid_input` | The message could not be read |
+| `internal` | Another failure, such as a job that crashed repeatedly |
+
+### pending does not go down
+
+While Gmail refuses a message or limits the rate, it stays pending and every sync
+queues it again. Messages of a `needs_reauth` mailbox also stay pending. A few
+pending messages right after new mail are normal.
+
+## Backfill
+
+`BACKFILL_DAYS` (7 by default) sets how many days of mail from **before**
+connecting are read on the first sync. `0` reads only mail that arrives after
+connecting. It is used once per mailbox: changing it later does not read older
+mail for a mailbox that has already been synced. Spam, trash, drafts, chats and
+promotions are skipped.
+
+## When it does not start
+
+| Message | What to do |
+|---|---|
+| `Invalid configuration: ...` | Correct the named variables in `.env` |
+| `LLM_SANITIZE must name a model that runs locally.` | Use an `ollama:` model and a local `OLLAMA_BASE_URL` |
+| `Detector "contextual" failed its startup check.` | Start Ollama and pull the model |
+| `Detector "ner" failed its startup check.` | Check the network for the first download, and that `EEI_MODEL_CACHE` is writable |
+| `The database is not migrated.` | `pnpm db:migrate` |
+| `DATABASE_URL must log in as the role that owns the tables...` | Use the role that ran the migrations |
+| `Redis cannot be used.` | Start Redis and check `REDIS_URL` |
+
+If Redis loses its data while the worker runs, restart the worker: its sync
+schedule is kept in Redis. No mail is lost, because the list of unfinished
+messages is in Postgres.

@@ -1,4 +1,5 @@
 import { ConnectorError } from "@eei/connectors";
+import { insertNeedsReviewIfPending, withOrg } from "@eei/db";
 import { skipDbTests } from "@eei/db/testing";
 import type { Detector } from "@eei/pii";
 import { Worker } from "bullmq";
@@ -106,7 +107,7 @@ describe.skipIf(skip)("ingest queue", () => {
   beforeEach(async () => {
     await f.reset();
     prefix = newPrefix();
-    queues = createQueues(redisUrl, prefix);
+    queues = createQueues(redisUrl, createLogger({ write: () => {} }), prefix);
     workers = [];
     logs = [];
   });
@@ -136,7 +137,7 @@ describe.skipIf(skip)("ingest queue", () => {
   it("ingests a queued message and logs only its outcome", async () => {
     await f.receive(gmailMessage("a1"));
     const worker = start();
-    expect(worker.opts.lockDuration).toBe(120_000);
+    expect(worker.bull.opts.lockDuration).toBe(120_000);
     await queues.enqueueIngest([ingestJob("a1")]);
     await waitUntilGone("a1");
     expect(await f.rows()).toMatchObject([{ status: "sanitized" }]);
@@ -284,6 +285,32 @@ describe.skipIf(skip)("ingest queue", () => {
         ["failed", "internal"],
       ]),
     );
+  });
+
+  it("close() waits until a failed job has been recorded", async () => {
+    await f.receive(gmailMessage("a1"));
+    await stallTooOften("a1");
+    let release = () => {};
+    let locked = () => {};
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    // Holds the pending row, so the record of the failure has to wait.
+    const holding = withOrg(f.db, f.ref.orgId, async (tx) => {
+      await insertNeedsReviewIfPending(tx, { mailboxId: f.ref.mailboxId, messageId: "a1", reason: "internal" });
+      locked();
+      await new Promise<void>((resolve) => (release = resolve));
+      throw new Error("roll back");
+    }).catch(() => {});
+    await isLocked;
+
+    const worker = start();
+    await waitUntilGone("a1");
+    let closed = false;
+    const closing = worker.close().then(() => (closed = true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(closed).toBe(false);
+    release();
+    await Promise.all([holding, closing]);
+    expect(await f.rows()).toMatchObject([{ status: "needs_review", review_reason: "internal" }]);
   });
 
   it.each([

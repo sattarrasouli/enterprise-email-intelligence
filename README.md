@@ -6,14 +6,16 @@ The aim is to use capable cloud models on business email without sending names,
 phone numbers, IBANs or health details to them.
 
 It is built as a Forward Deployed Engineer portfolio project and for real use on
-a company mailbox. This branch delivers Phase 0 (foundation) and Phase 1 (the PII
-layer and its evaluation). Gmail ingest, analysis, drafts and the web app are
-later phases; see the [Phase plan](#phase-plan).
+a company mailbox. Phase 0 (foundation) and Phase 1 (the PII layer and its
+evaluation) are built. Phase 2 (Gmail ingest) runs from Gmail to Postgres in the
+automated tests, which use a stand-in for Gmail; it has **not been tried against
+real Google yet**. Analysis, drafts and the web app are later phases; see the
+[Phase plan](#phase-plan).
 
 ## Architecture
 
 Target design (from the [design spec](docs/superpowers/specs/2026-12-25-email-intelligence-design.md), section 5).
-Only step 2 and the trust line exist so far.
+Steps 1 and 2 and the trust line exist so far.
 
 ```
  Gmail ──► 1 INGEST      fetch, parse MIME → RawEmail (memory only)
@@ -33,15 +35,22 @@ Only step 2 and the trust line exist so far.
 | `@eei/core` | Email and PII types, Zod schemas, the `SanitizedText` brand, validated app config |
 | `@eei/llm` | Model registry (`provider:model` ids), local/cloud locality, `generateLocal` / `generateSafe` |
 | `@eei/pii` | Pattern, NER and contextual detectors, span merge, thread tokens, generalizer, sanitizer, vault, rehydration |
+| `@eei/connectors` | Gmail client, Google sign-in, MIME parsing into an in-memory `RawEmail` |
+| `@eei/db` | Postgres schema, migrations, row-level security per org, sealed tokens |
+| `@eei/worker` (`apps/worker`) | The process that syncs, sanitizes and stores mail, and the mailbox commands |
 | `@eei/eval` | Synthetic EN/IT corpus with gold spans, scoring, the PII eval runner and CI gate |
 
 ## How to run
 
-Requires Node 24 and pnpm 12 (`packageManager` pins pnpm@12.9.1).
+Requires Node 24.2 or newer and pnpm 12 (`packageManager` pins pnpm@12.9.1).
 
 ```bash
 pnpm install
 pnpm build && pnpm typecheck && pnpm lint && pnpm test
+
+# The same tests plus those that need Postgres and Redis, on throwaway servers
+# (needs both installed; without them these tests are skipped)
+pnpm test:local
 
 # Real-model NER tests (downloads ~135 MB once into the cache dir)
 RUN_MODEL_TESTS=1 EEI_MODEL_CACHE=$PWD/.cache/models pnpm --filter @eei/pii test
@@ -59,6 +68,20 @@ LLM_SANITIZE=ollama:llama3.2:3b VAULT_MASTER_KEY=$(openssl rand -base64 32) \
 sanitizer and the eval's startup probe (both eval tasks pass it through Turbo;
 CI sets 120000 so a cold-cache model download fits in the probe). Reports are written to
 `packages/eval/reports/` and hold scores and run metadata only, never email text.
+
+### Gmail ingest
+
+Needs Postgres, Redis, Ollama and a Google OAuth client. The
+[Gmail runbook](docs/runbook-gmail.md) has the full setup. With `.env` filled in:
+
+```bash
+pnpm db:migrate        # create or update the tables
+pnpm mailbox:connect   # sign in with Google in the browser
+pnpm worker            # sync and ingest until Ctrl-C
+pnpm mailbox:status    # message counts per mailbox, no addresses
+```
+
+Do not expose Postgres or Redis publicly.
 
 ## Privacy design
 
@@ -84,7 +107,7 @@ CI sets 120000 so a cold-cache model download fits in the probe). Reports are wr
   only `SanitizedText` as its prompt; `generateLocal` accepts raw text but only
   with a `LocalModel`, which only the registry's `resolveLocal` can create. The
   contextual detector takes a `LocalModel`, and `assertSanitizeIsLocal` (run at
-  eval startup, later at app startup) fails if `LLM_SANITIZE` is not local.
+  eval and worker startup) fails if `LLM_SANITIZE` is not local.
 - **Fail closed.** Input is validated with Zod. If any detector throws, returns
   malformed spans or times out, `sanitize` returns `{ ok: false, reason }` and
   no text at all. Errors carry detector names, entity types and counts, never values.
@@ -93,6 +116,10 @@ CI sets 120000 so a cold-cache model download fits in the probe). Reports are wr
 - **Vault.** The per-thread real↔token map is sealed with AES-256-GCM under a
   per-org data key, which is wrapped by a master key from env. Rehydration
   restores exact tokens only, for drafts into the owner's own mailbox.
+- **Raw mail stays in memory.** The worker fetches a message, sanitizes it and
+  stores the result in one job. Redis holds IDs only, logs hold IDs, counts and
+  codes, and a message that cannot be sanitized is stored as `needs_review`
+  without any text.
 
 ## Measured results
 
@@ -138,6 +165,9 @@ in both runs; the detectors have not been tuned to this corpus yet.
 
 ## Limitations
 
+- Gmail ingest has only run against a stand-in for Google, not a real mailbox. No
+  speed or latency has been measured.
+- A message stored as `needs_review` cannot be processed again yet.
 - The CI numbers use patterns + NER only. The detectors were tuned while
   looking at seed 1, so the seed 7 held-out run is the fairer estimate.
 - Without the local LLM stage, PERSON recall is about 0.98 per language (held-out

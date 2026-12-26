@@ -27,6 +27,7 @@ export const REVIEW_REASONS = [
   "internal",
 ] as const;
 export type MailboxStatus = (typeof MAILBOX_STATUSES)[number];
+export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 export type ReviewReason = (typeof REVIEW_REASONS)[number];
 
 /** The org set by `withOrg`; null outside it, so no row matches and no insert passes. */

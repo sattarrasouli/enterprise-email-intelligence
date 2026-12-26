@@ -13,4 +13,5 @@ export {
 export { insertNeedsReview, insertNeedsReviewIfPending, insertSanitized, messageExists } from "./messages.js";
 export { addPending, listPending, removePending } from "./pending.js";
 export type { ReviewReason } from "./schema.js";
-export { createOrg, getDataKey, loadTokens, lockThread, saveTokens } from "./vault.js";
+export { checkDatabase, type DatabaseCheck, type MailboxOverview, mailboxStatus } from "./status.js";
+export { createOrg, getDataKey, listOrgIds, loadTokens, lockThread, saveTokens } from "./vault.js";

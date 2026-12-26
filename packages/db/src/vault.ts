@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { generateDataKey, openTokens, sealTokens, ThreadTokens, unwrapDataKey, wrapDataKey } from "@eei/pii";
 import { and, eq, sql } from "drizzle-orm";
-import { type Db, type OrgTx, withOrg } from "./client.js";
+import { type Db, type OrgTx, rawDb, withOrg } from "./client.js";
+import { toDbError } from "./errors.js";
 import { currentOrgId, orgs, piiVault } from "./schema.js";
 
 const threadKey = (mailboxId: string, threadId: string) => `${mailboxId}:${threadId}`;
@@ -12,6 +13,15 @@ export async function createOrg(db: Db, name: string, masterKey: Buffer): Promis
   const wrappedDataKey = wrapDataKey(generateDataKey(), masterKey);
   await withOrg(db, orgId, (tx) => tx.insert(orgs).values({ id: orgId, name, wrappedDataKey }));
   return { orgId };
+}
+
+/** Spans all orgs. Runs as the table owner, which row security does not restrict. */
+export async function listOrgIds(db: Db): Promise<string[]> {
+  try {
+    return (await rawDb(db).select({ id: orgs.id }).from(orgs)).map((org) => org.id);
+  } catch (error) {
+    throw toDbError(error);
+  }
 }
 
 export async function getDataKey(tx: OrgTx, masterKey: Buffer): Promise<Buffer> {

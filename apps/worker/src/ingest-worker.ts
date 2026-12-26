@@ -15,8 +15,14 @@ export interface IngestWorkerOptions extends IngestDeps {
 
 const JOB = "ingest";
 
+export interface IngestWorker {
+  readonly bull: Worker<IngestJob, IngestOutcome>;
+  /** Waits for running jobs, unless forced, and for the records of failed ones. Needs the database until then. */
+  close(force?: boolean): Promise<void>;
+}
+
 /** Runs ingest jobs until closed. Only IDs, outcomes and error codes reach Redis and the log. */
-export function startIngestWorker(options: IngestWorkerOptions): Worker<IngestJob, IngestOutcome> {
+export function startIngestWorker(options: IngestWorkerOptions): IngestWorker {
   const { redisUrl, prefix = DEFAULT_PREFIX, concurrency, logger, ...deps } = options;
 
   const worker = new Worker<IngestJob, IngestOutcome>(
@@ -42,7 +48,7 @@ export function startIngestWorker(options: IngestWorkerOptions): Worker<IngestJo
     },
   );
 
-  /** Never rejects: nothing awaits an event handler. */
+  /** Never rejects. */
   async function onFailed(job: Job<IngestJob> | undefined, error: unknown): Promise<void> {
     // BullMQ's own failures, such as a job that stalled too often, become `internal`.
     const { code } = toSafeError(error);
@@ -68,9 +74,20 @@ export function startIngestWorker(options: IngestWorkerOptions): Worker<IngestJo
     }
   }
 
-  worker.on("failed", (job, error) => void onFailed(job, error));
+  // BullMQ does not wait for event handlers when it closes.
+  const handling = new Set<Promise<void>>();
+  worker.on("failed", (job, error) => {
+    const handled = onFailed(job, error).finally(() => handling.delete(handled));
+    handling.add(handled);
+  });
   // Without a listener a lost Redis connection crashes the process.
   worker.on("error", (error) => logger.error({ job: JOB, outcome: "worker_error", code: toSafeError(error).code }));
 
-  return worker;
+  return {
+    bull: worker,
+    async close(force) {
+      await worker.close(force);
+      await Promise.all(handling);
+    },
+  };
 }
