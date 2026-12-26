@@ -73,7 +73,7 @@ export async function ingestMessage(
 }
 
 /** Uses its own transaction: the one that failed is rolled back. Rejects only with a `SafeError`. */
-export async function storeNeedsReview(
+async function storeNeedsReview(
   db: Db,
   { orgId, mailboxId, messageId }: IngestJob,
   reason: ReviewReason,

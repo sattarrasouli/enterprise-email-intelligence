@@ -1,5 +1,6 @@
+import { insertNeedsReviewIfPending, withOrg } from "@eei/db";
 import { type Job, Worker } from "bullmq";
-import { endsInReview, type IngestDeps, ingestMessage, type IngestOutcome, storeNeedsReview } from "./ingest.js";
+import { endsInReview, type IngestDeps, ingestMessage, type IngestOutcome } from "./ingest.js";
 import type { Logger } from "./log.js";
 import { DEFAULT_PREFIX, INGEST_QUEUE, type IngestJob, IngestJobSchema } from "./queues.js";
 import { toSafeError } from "./safe-error.js";
@@ -48,17 +49,25 @@ export function startIngestWorker(options: IngestWorkerOptions): Worker<IngestJo
     const data = IngestJobSchema.safeParse(job?.data).data;
     // Set only when BullMQ will not run the job again.
     const isFinal = job?.finishedOn !== undefined;
+    if (isFinal && data && endsInReview(code)) await reviewIfUnfinished(data);
+    // Last, so this line means the failure has been dealt with.
     logger.warn({ ...data, job: JOB, outcome: isFinal ? "failed" : "retry", code });
-    if (!isFinal || !data || !endsInReview(code)) return;
+  }
+
+  /** A job can also die after its message was stored or skipped; then there is nothing left to record. */
+  async function reviewIfUnfinished(data: IngestJob): Promise<void> {
+    const { orgId, mailboxId, messageId } = data;
     try {
-      // Keeps an existing row as it is.
-      await storeNeedsReview(deps.db, data, "internal");
-      logger.warn({ ...data, job: JOB, outcome: "needs_review" });
+      const written = await withOrg(deps.db, orgId, (tx) =>
+        insertNeedsReviewIfPending(tx, { mailboxId, messageId, reason: "internal" }),
+      );
+      if (written) logger.warn({ ...data, job: JOB, outcome: "needs_review" });
     } catch (e) {
       // Still pending, so the next sync queues it again.
-      logger.error({ ...data, job: JOB, outcome: "failed", code: toSafeError(e).code });
+      logger.error({ ...data, job: JOB, outcome: "review_error", code: toSafeError(e).code });
     }
   }
+
   worker.on("failed", (job, error) => void onFailed(job, error));
   // Without a listener a lost Redis connection crashes the process.
   worker.on("error", (error) => logger.error({ job: JOB, outcome: "worker_error", code: toSafeError(error).code }));

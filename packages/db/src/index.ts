@@ -10,7 +10,7 @@ export {
   markNeedsReauth,
   upsertMailbox,
 } from "./mailboxes.js";
-export { insertNeedsReview, insertSanitized, messageExists } from "./messages.js";
+export { insertNeedsReview, insertNeedsReviewIfPending, insertSanitized, messageExists } from "./messages.js";
 export { addPending, listPending, removePending } from "./pending.js";
 export type { ReviewReason } from "./schema.js";
 export { createOrg, getDataKey, loadTokens, lockThread, saveTokens } from "./vault.js";

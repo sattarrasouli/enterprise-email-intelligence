@@ -1,10 +1,10 @@
 import { ConnectorError } from "@eei/connectors";
-import { insertNeedsReview, withOrg } from "@eei/db";
 import { skipDbTests } from "@eei/db/testing";
 import type { Detector } from "@eei/pii";
 import { Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ingestMessage } from "./ingest.js";
 import { startIngestWorker } from "./ingest-worker.js";
 import { createLogger } from "./log.js";
 import { createQueues, type IngestJob, type Queues } from "./queues.js";
@@ -280,21 +280,37 @@ describe.skipIf(skip)("ingest queue", () => {
     await waitUntilGone("a1");
     await vi.waitFor(() =>
       expect(entries().map((e) => [e.outcome, e.code])).toEqual([
-        ["failed", "internal"],
         ["needs_review", undefined],
+        ["failed", "internal"],
       ]),
     );
   });
 
-  it("keeps the row of a message whose job died after storing it", async () => {
-    await f.receive(gmailMessage("a1"));
+  it.each([
+    ["was skipped as spam", "skipped", () => f.receive(gmailMessage("a1", { labels: ["SPAM"] }))],
+    [
+      "was not found",
+      "skipped",
+      async () => {
+        await f.receive(gmailMessage("a1"));
+        f.inbox.clear();
+      },
+    ],
+    ["was stored", "stored", () => f.receive(gmailMessage("a1"))],
+  ])("changes nothing when a job dies after its message %s", async (_case, outcome, arrange) => {
+    await arrange();
     await stallTooOften("a1");
-    await withOrg(f.db, f.ref.orgId, (tx) =>
-      insertNeedsReview(tx, { mailboxId: f.ref.mailboxId, messageId: "a1", reason: "tripwire" }),
-    );
+    // What the job had finished before its process died.
+    expect(await ingestMessage(f.deps, ingestJob("a1"), { isLast: false })).toBe(outcome);
+    const before = await f.dumpAllTables();
     start();
-    await vi.waitFor(() => expect(entries()).toHaveLength(2), { timeout: 5000 });
-    expect(await f.rows()).toMatchObject([{ review_reason: "tripwire" }]);
+    // Logged once the failure is dealt with.
+    await vi.waitFor(() => expect(entries()).toMatchObject([{ outcome: "failed", code: "internal" }]), {
+      timeout: 5000,
+    });
+    expect(await f.dumpAllTables()).toEqual(before);
+    expect(await f.rows()).toHaveLength(outcome === "stored" ? 1 : 0);
+    expect(await f.pending()).toEqual([]);
   });
 
   it("fails a malformed job without repeating its data", async () => {
