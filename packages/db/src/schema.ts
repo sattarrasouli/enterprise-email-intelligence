@@ -1,0 +1,174 @@
+import type { SanitizedAddress, SanitizedText } from "@eei/core";
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  check,
+  foreignKey,
+  jsonb,
+  pgPolicy,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+export const MAILBOX_STATUSES = ["active", "needs_reauth"] as const;
+export const MESSAGE_STATUSES = ["sanitized", "needs_review"] as const;
+export const REVIEW_REASONS = [
+  "invalid_input",
+  "detector_failed",
+  "detector_timeout",
+  "tripwire",
+  "fetch_failed",
+  "parse_failed",
+  "internal",
+] as const;
+export type MailboxStatus = (typeof MAILBOX_STATUSES)[number];
+export type ReviewReason = (typeof REVIEW_REASONS)[number];
+
+/** The org set by `withOrg`; null outside it, so no row matches and no insert passes. */
+export const currentOrgId = sql`nullif(current_setting('app.org_id', true), '')::uuid`;
+
+const inList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(", "));
+
+const id = () => uuid("id").primaryKey().defaultRandom();
+/** Filled from the current org, so repositories never pass it. */
+const orgId = () =>
+  uuid("org_id")
+    .notNull()
+    .default(currentOrgId)
+    .references(() => orgs.id);
+const timestamptz = (name: string) => timestamp(name, { withTimezone: true });
+const createdAt = () => timestamptz("created_at").notNull().defaultNow();
+const updatedAt = () => timestamptz("updated_at").notNull().defaultNow();
+
+export const orgs = pgTable(
+  "orgs",
+  {
+    id: id(),
+    name: text("name").notNull(),
+    wrappedDataKey: text("wrapped_data_key").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    pgPolicy("orgs_current_org", { using: sql`${t.id} = ${currentOrgId}`, withCheck: sql`${t.id} = ${currentOrgId}` }),
+  ],
+);
+
+export const mailboxes = pgTable(
+  "mailboxes",
+  {
+    id: id(),
+    orgId: orgId(),
+    provider: text("provider", { enum: ["gmail"] }).notNull().default("gmail"),
+    email: text("email").notNull(),
+    sealedRefreshToken: text("sealed_refresh_token").notNull(),
+    // bigint mode: history ids can exceed 2^53.
+    historyId: bigint("history_id", { mode: "bigint" }).notNull(),
+    status: text("status", { enum: MAILBOX_STATUSES }).notNull().default("active"),
+    backfilledAt: timestamptz("backfilled_at"),
+    lastSyncedAt: timestamptz("last_synced_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("mailboxes_org_id_email_unique").on(t.orgId, t.email),
+    // Target of the composite foreign keys below.
+    unique("mailboxes_org_id_id_unique").on(t.orgId, t.id),
+    check("mailboxes_provider_check", sql`${t.provider} = 'gmail'`),
+    check("mailboxes_status_check", sql`${t.status} in (${inList(MAILBOX_STATUSES)})`),
+    pgPolicy("mailboxes_current_org", {
+      using: sql`${t.orgId} = ${currentOrgId}`,
+      withCheck: sql`${t.orgId} = ${currentOrgId}`,
+    }),
+  ],
+);
+
+export const messages = pgTable(
+  "messages",
+  {
+    id: id(),
+    orgId: orgId(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    providerMessageId: text("provider_message_id").notNull(),
+    providerThreadId: text("provider_thread_id"),
+    status: text("status", { enum: MESSAGE_STATUSES }).notNull(),
+    reviewReason: text("review_reason", { enum: REVIEW_REASONS }),
+    from: jsonb("from").$type<SanitizedAddress>(),
+    to: jsonb("to").$type<SanitizedAddress[]>(),
+    cc: jsonb("cc").$type<SanitizedAddress[]>(),
+    subject: text("subject").$type<SanitizedText>(),
+    text: text("text").$type<SanitizedText>(),
+    labels: text("labels").array(),
+    receivedAt: timestamptz("received_at"),
+    contentHash: text("content_hash"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("messages_mailbox_id_provider_message_id_unique").on(t.mailboxId, t.providerMessageId),
+    // Foreign key checks bypass row security, so org_id is part of the key: a row can only
+    // point at a mailbox of its own org.
+    foreignKey({
+      name: "messages_mailbox_fk",
+      columns: [t.orgId, t.mailboxId],
+      foreignColumns: [mailboxes.orgId, mailboxes.id],
+    }),
+    check("messages_status_check", sql`${t.status} in (${inList(MESSAGE_STATUSES)})`),
+    check("messages_review_reason_check", sql`${t.reviewReason} in (${inList(REVIEW_REASONS)})`),
+    check(
+      "messages_needs_review_has_reason_check",
+      sql`(${t.status} = 'needs_review') = (${t.reviewReason} is not null)`,
+    ),
+    check(
+      "messages_needs_review_has_no_content_check",
+      sql`${t.status} <> 'needs_review' or num_nonnulls(${t.subject}, ${t.text}, ${t.from}, ${t.to}, ${t.cc}) = 0`,
+    ),
+    pgPolicy("messages_current_org", {
+      using: sql`${t.orgId} = ${currentOrgId}`,
+      withCheck: sql`${t.orgId} = ${currentOrgId}`,
+    }),
+  ],
+);
+
+export const piiVault = pgTable(
+  "pii_vault",
+  {
+    id: id(),
+    orgId: orgId(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    providerThreadId: text("provider_thread_id").notNull(),
+    sealedTokens: text("sealed_tokens").notNull(),
+    lastActivityAt: timestamptz("last_activity_at").notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("pii_vault_mailbox_id_provider_thread_id_unique").on(t.mailboxId, t.providerThreadId),
+    foreignKey({
+      name: "pii_vault_mailbox_fk",
+      columns: [t.orgId, t.mailboxId],
+      foreignColumns: [mailboxes.orgId, mailboxes.id],
+    }),
+    pgPolicy("pii_vault_current_org", {
+      using: sql`${t.orgId} = ${currentOrgId}`,
+      withCheck: sql`${t.orgId} = ${currentOrgId}`,
+    }),
+  ],
+);
+
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: id(),
+    orgId: orgId(),
+    action: text("action").notNull(),
+    subjectId: uuid("subject_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    pgPolicy("audit_log_current_org", {
+      using: sql`${t.orgId} = ${currentOrgId}`,
+      withCheck: sql`${t.orgId} = ${currentOrgId}`,
+    }),
+  ],
+);

@@ -9,6 +9,7 @@
   "scripts": {
     "build": "turbo run build",
     "test": "turbo run test",
+    "test:local": "scripts/with-test-services.sh pnpm test",
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "eval:pii": "turbo run eval:pii --filter=@eei/eval --log-prefix=none",

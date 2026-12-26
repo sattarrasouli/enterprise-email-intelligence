@@ -1,0 +1,94 @@
+import { openSecret, sealSecret } from "@eei/pii";
+import { eq, sql } from "drizzle-orm";
+import { z } from "zod";
+import { type Db, type OrgTx, rawDb } from "./client.js";
+import { auditLog, mailboxes, type MailboxStatus } from "./schema.js";
+
+export type MailboxRef = { orgId: string; mailboxId: string };
+
+export type Mailbox = {
+  mailboxId: string;
+  email: string;
+  refreshToken: string;
+  historyId: string;
+  status: MailboxStatus;
+  createdAt: Date;
+  backfilledAt: Date | null;
+  lastSyncedAt: Date | null;
+};
+
+// BigInt() alone would accept "" and "0x10".
+const historyIdSchema = z.string().regex(/^\d+$/).transform(BigInt);
+
+const tokenContext = (email: string) => `mailbox:${email}`;
+
+/** The only cross-org read. Runs as the table owner, which row security does not restrict. */
+export async function listActiveMailboxes(db: Db): Promise<MailboxRef[]> {
+  return rawDb(db)
+    .select({ orgId: mailboxes.orgId, mailboxId: mailboxes.id })
+    .from(mailboxes)
+    .where(eq(mailboxes.status, "active"));
+}
+
+/** Connects a mailbox, or reconnects it with a new token while keeping its cursor. */
+export async function upsertMailbox(
+  tx: OrgTx,
+  input: { email: string; refreshToken: string; historyId: string },
+  dataKey: Buffer,
+): Promise<{ mailboxId: string }> {
+  const sealedRefreshToken = sealSecret(input.refreshToken, dataKey, tokenContext(input.email));
+  const [row] = await tx
+    .insert(mailboxes)
+    .values({ email: input.email, sealedRefreshToken, historyId: historyIdSchema.parse(input.historyId) })
+    .onConflictDoUpdate({
+      target: [mailboxes.orgId, mailboxes.email],
+      set: { sealedRefreshToken, status: "active", updatedAt: sql`now()` },
+    })
+    .returning({ mailboxId: mailboxes.id });
+  if (!row) throw new Error("mailbox upsert returned no row");
+  await tx.insert(auditLog).values({ action: "mailbox.connected", subjectId: row.mailboxId });
+  return row;
+}
+
+export async function getMailbox(tx: OrgTx, mailboxId: string, dataKey: Buffer): Promise<Mailbox | null> {
+  const [row] = await tx.select().from(mailboxes).where(eq(mailboxes.id, mailboxId));
+  if (!row) return null;
+  return {
+    mailboxId: row.id,
+    email: row.email,
+    refreshToken: openSecret(row.sealedRefreshToken, dataKey, tokenContext(row.email)),
+    historyId: row.historyId.toString(),
+    status: row.status,
+    createdAt: row.createdAt,
+    backfilledAt: row.backfilledAt,
+    lastSyncedAt: row.lastSyncedAt,
+  };
+}
+
+/** Moves the history cursor forward; an older `historyId` leaves it where it is. */
+export async function advanceCursor(tx: OrgTx, mailboxId: string, historyId: string, syncedAt: Date): Promise<void> {
+  const next = historyIdSchema.parse(historyId);
+  await tx
+    .update(mailboxes)
+    .set({
+      historyId: sql`greatest(${mailboxes.historyId}, ${next}::bigint)`,
+      lastSyncedAt: syncedAt,
+      updatedAt: sql`now()`,
+    })
+    .where(eq(mailboxes.id, mailboxId));
+}
+
+export async function markBackfilled(tx: OrgTx, mailboxId: string): Promise<void> {
+  await tx
+    .update(mailboxes)
+    .set({ backfilledAt: sql`now()`, updatedAt: sql`now()` })
+    .where(eq(mailboxes.id, mailboxId));
+}
+
+/** Also clears the backfill mark, so mail from the disconnected gap is backfilled after reconnecting. */
+export async function markNeedsReauth(tx: OrgTx, mailboxId: string): Promise<void> {
+  await tx
+    .update(mailboxes)
+    .set({ status: "needs_reauth", backfilledAt: null, updatedAt: sql`now()` })
+    .where(eq(mailboxes.id, mailboxId));
+}

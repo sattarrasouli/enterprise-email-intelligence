@@ -61,6 +61,15 @@ export function unwrapDataKey(wrapped: string, masterKey: Buffer): Buffer {
   return key;
 }
 
+/** `aad` names what the secret belongs to; opening with a different one fails. */
+export function sealSecret(plain: string, dataKey: Buffer, aad: string): string {
+  return seal(Buffer.from(plain, "utf8"), dataKey, aad);
+}
+
+export function openSecret(sealed: string, dataKey: Buffer, aad: string): string {
+  return open(sealed, dataKey, aad).toString("utf8");
+}
+
 export function sealTokens(t: ThreadTokens, dataKey: Buffer, threadId: string): string {
   return seal(Buffer.from(JSON.stringify(t.toJSON()), "utf8"), dataKey, threadId);
 }
