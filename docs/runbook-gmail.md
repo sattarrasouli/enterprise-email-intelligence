@@ -4,7 +4,8 @@ How to connect a Gmail mailbox and run the worker on your own machine or server.
 The worker reads new mail, removes personal data locally and stores only the
 sanitized result in Postgres.
 
-Not tried against real Google yet: the automated tests use a stand-in for Gmail.
+Not tried yet: real Google, and a real Ollama model. The automated tests use
+stand-ins for both, so how fast a local model handles real mail is unknown.
 The steps in Google's console follow Google's documentation as read on 2026-12-26.
 
 ## 1. What you need
@@ -17,6 +18,10 @@ The steps in Google's console follow Google's documentation as read on 2026-12-2
 `127.0.0.1` or a private network only, and give both a password on a shared
 network. Postgres holds the sanitized mail and the encrypted tokens; anyone who
 can write to Redis can queue jobs. The worker needs no inbound port itself.
+
+**Set `maxmemory-policy noeviction` in Redis.** With another policy Redis may
+delete keys when memory runs low, and a queued message that loses some of its keys
+can get stuck.
 
 ## 2. Google Cloud
 
@@ -51,7 +56,15 @@ Copy `.env.example` to `.env` in the repository root and fill in:
 | `VAULT_MASTER_KEY` | Output of `openssl rand -base64 32` |
 | `LLM_SANITIZE` | A model that runs locally, such as `ollama:llama3.2:3b` |
 | `ORG_DOMAINS` | Your company's mail domains, separated by commas |
-| `BACKFILL_DAYS` | See [Backfill](#backfill) |
+| `BACKFILL_DAYS` | See [Backfill](#backfill). Start with a small value, such as `1` |
+| `PII_DETECTOR_TIMEOUT_MS` | How long each detector may take per message, in milliseconds; 20000 (20 seconds) by default |
+
+`PII_DETECTOR_TIMEOUT_MS` matters most for the local model, which can be slow
+without a graphics card. A message that exceeds it five times becomes
+`needs_review` and cannot be processed again yet. At startup the worker tries each
+detector on a text of about 3,000 characters with this limit and refuses to start
+if it is too slow. Longer mail can take longer than that check, and so can several
+messages at once (`INGEST_CONCURRENCY`, 2 by default), so leave a wide margin.
 
 Keep a copy of `VAULT_MASTER_KEY` somewhere safe. Without it the stored refresh
 tokens and name maps cannot be decrypted, and it cannot be replaced yet. Never
@@ -80,6 +93,11 @@ mailbox's ID.
 every `SYNC_INTERVAL_MS` (2 minutes by default). The first start downloads a
 language model of about 135 MB. Ctrl-C or `SIGTERM` lets running jobs finish
 before it exits, for at most 2 minutes. Run one worker per database and Redis.
+
+For the first try, set `BACKFILL_DAYS=1` before the mailbox is synced for the first
+time, then check the status. If messages end up as `detector_timeout`, stop the
+worker and raise the limit before more mail is written off. Days left out of the
+first backfill cannot be added later yet.
 
 ## 5. Check the status
 
@@ -116,7 +134,8 @@ process it again yet.
 
 | Reason | Meaning |
 |---|---|
-| `detector_failed`, `detector_timeout` | A detector kept failing or was too slow, for example because Ollama was down |
+| `detector_failed` | A detector kept failing, for example because Ollama was down |
+| `detector_timeout` | A detector took longer than `PII_DETECTOR_TIMEOUT_MS` on all five attempts. Raise it, or use a smaller or faster model |
 | `tripwire` | Personal data was still found after sanitizing |
 | `parse_failed`, `invalid_input` | The message could not be read |
 | `internal` | Another failure, such as a job that crashed repeatedly |
@@ -143,6 +162,7 @@ promotions are skipped.
 | `LLM_SANITIZE must name a model that runs locally.` | Use an `ollama:` model and a local `OLLAMA_BASE_URL` |
 | `Detector "contextual" failed its startup check.` | Start Ollama and pull the model |
 | `Detector "ner" failed its startup check.` | Check the network for the first download, and that `EEI_MODEL_CACHE` is writable |
+| `Detector "contextual" is too slow for mail of normal length...` | Raise `PII_DETECTOR_TIMEOUT_MS`, or use a smaller or faster model |
 | `The database is not migrated.` | `pnpm db:migrate` |
 | `DATABASE_URL must log in as the role that owns the tables...` | Use the role that ran the migrations |
 | `Redis cannot be used.` | Start Redis and check `REDIS_URL` |

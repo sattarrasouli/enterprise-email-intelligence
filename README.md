@@ -9,7 +9,7 @@ It is built as a Forward Deployed Engineer portfolio project and for real use on
 a company mailbox. Phase 0 (foundation) and Phase 1 (the PII layer and its
 evaluation) are built. Phase 2 (Gmail ingest) runs from Gmail to Postgres in the
 automated tests, which use a stand-in for Gmail; it has **not been tried against
-real Google yet**. Analysis, drafts and the web app are later phases; see the
+real Google or with a real Ollama model yet**. Analysis, drafts and the web app are later phases; see the
 [Phase plan](#phase-plan).
 
 ## Architecture
@@ -165,8 +165,11 @@ in both runs; the detectors have not been tuned to this corpus yet.
 
 ## Limitations
 
-- Gmail ingest has only run against a stand-in for Google, not a real mailbox. No
-  speed or latency has been measured.
+- Gmail ingest has only run against a stand-in for Google, not a real mailbox, and
+  the worker has not run with a real Ollama model yet. No speed or latency has
+  been measured. A local model that is too slow for a message sends it to
+  `needs_review`; see `PII_DETECTOR_TIMEOUT_MS` in the
+  [runbook](docs/runbook-gmail.md#3-settings).
 - A message stored as `needs_review` cannot be processed again yet.
 - The CI numbers use patterns + NER only. The detectors were tuned while
   looking at seed 1, so the seed 7 held-out run is the fairer estimate.

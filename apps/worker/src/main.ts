@@ -2,7 +2,7 @@ import { createGmailClient, type GmailClient } from "@eei/connectors";
 import { createRegistry } from "@eei/llm";
 import { createSanitizer, type Detector } from "@eei/pii";
 import { loadWorkerConfig, type WorkerConfig } from "./config.js";
-import { createDetectors, probeDetectors, probeTimeoutMs } from "./detectors.js";
+import { createDetectors, probeDetectors, probeLimits } from "./detectors.js";
 import { startIngestWorker } from "./ingest-worker.js";
 import { createLogger, type Logger } from "./log.js";
 import { createQueues, DEFAULT_PREFIX } from "./queues.js";
@@ -36,7 +36,7 @@ export async function startWorker(
   const registry = createRegistry(config);
   registry.assertSanitizeIsLocal();
   const detectors = overrides.detectors ?? createDetectors(config, registry);
-  await probeDetectors(detectors, probeTimeoutMs(config));
+  await probeDetectors(detectors, probeLimits(config));
 
   const db = await openDatabase(config.databaseUrl);
   const queues = createQueues(redisUrl, logger, prefix);

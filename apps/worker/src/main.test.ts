@@ -61,6 +61,28 @@ describe("startWorker, before it connects", () => {
     expect((error as Error).cause).toBeUndefined();
     expect(connections).toBe(0);
   });
+
+  it("refuses to start when a detector is too slow for real mail", async () => {
+    config.pii.detectorTimeoutMs = 100;
+    // Stops on abort with an error of its own, as the local model's client does.
+    const slow: Detector = {
+      name: "slow",
+      detect: (text, signal) =>
+        new Promise((resolve, reject) => {
+          if (text.length < 1000) return resolve([]);
+          signal.addEventListener("abort", () => reject(new Error(`aborted: ${text}`)));
+        }),
+    };
+    const error = await startWorker(config, { detectors: [patterns, slow], logger: silent }).catch((e: unknown) => e);
+    // The whole message, so it cannot hold any of the text.
+    expect(error).toMatchObject({
+      message:
+        'Detector "slow" is too slow for mail of normal length. ' +
+        "Raise PII_DETECTOR_TIMEOUT_MS, or use a smaller or faster model.",
+    });
+    expect((error as Error).cause).toBeUndefined();
+    expect(connections).toBe(0);
+  });
 });
 
 // Like skipDbTests: under CI a missing URL fails instead of skipping.
@@ -90,10 +112,10 @@ describe.skipIf(skip)("startWorker", () => {
   };
   const connect = (a: FakeAccount): Promise<MailboxRef> =>
     connectMailbox({ db: database.db, masterKey, clientFor, authorize: async () => ({ refreshToken: a.token }) });
-  const start = async (over: Partial<WorkerConfig> = {}) => {
+  const start = async (over: Partial<WorkerConfig> = {}, detectors = [patterns]) => {
     const worker = await startWorker(
       { ...workerConfig({ databaseUrl: database.url, redisUrl, masterKey }), ...over },
-      { detectors: [patterns], clientFor, prefix, logger: createLogger({ write: (line) => void logs.push(line) }) },
+      { detectors, clientFor, prefix, logger: createLogger({ write: (line) => void logs.push(line) }) },
     );
     running.push(worker);
     return worker;
@@ -146,6 +168,21 @@ describe.skipIf(skip)("startWorker", () => {
     // Stored through a job queued by a sync, and each tick leaves nothing behind.
     expect(await queues.sync.getCompletedCount()).toBe(0);
     expect(logs.join("")).not.toMatch(/Marco|1234 5678|acme\.example|@/);
+  });
+
+  it("starts with a detector that is slow but within its limit", async () => {
+    const steady: Detector = {
+      name: "steady",
+      detect: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return [];
+      },
+    };
+    const owner = account("owner@acme.example");
+    const ref = await connect(owner);
+    owner.receive(gmailMessage("a1"));
+    await start({}, [patterns, steady]);
+    await expectStored(ref, ["a1"]);
   });
 
   it("syncs right after starting, not one interval later", async () => {
