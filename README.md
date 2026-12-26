@@ -81,6 +81,9 @@ pnpm worker            # sync and ingest until Ctrl-C
 pnpm mailbox:status    # message counts per mailbox, no addresses
 ```
 
+Mail is polled every 2 minutes. An optional Pub/Sub pull subscription makes syncs start sooner; see
+[Faster syncs with Pub/Sub](docs/runbook-gmail.md#faster-syncs-with-pubsub).
+
 Do not expose Postgres or Redis publicly.
 
 ## Privacy design

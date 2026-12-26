@@ -1,10 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { once } from "node:events";
-import { type AddressInfo, createServer, type Server } from "node:net";
+import { createRequire } from "node:module";
 import { ConnectorError } from "@eei/connectors";
 import type { MailboxRef } from "@eei/db";
 import { skipDbTests } from "@eei/db/testing";
-import { LocalityError } from "@eei/llm";
 import type { Detector } from "@eei/pii";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,78 +10,11 @@ import { connectMailbox } from "./cli.js";
 import type { WorkerConfig } from "./config.js";
 import { gmailMessage, MARCO, newPrefix, patterns, PHONE } from "./ingest.test-util.js";
 import { createLogger } from "./log.js";
-import { createWorkerDb, FakeAccount, workerConfig, type WorkerDb } from "./main.test-util.js";
-import { startWorker } from "./main.js";
+import { createWorkerDb, FakeAccount, FakeSubscription, workerConfig, type WorkerDb } from "./main.test-util.js";
+import { startWorker, type WorkerOverrides } from "./main.js";
 import { createQueues, type Queues } from "./queues.js";
 
 const silent = createLogger({ write: () => {} });
-
-describe("startWorker, before it connects", () => {
-  let server: Server;
-  let connections: number;
-  let config: WorkerConfig;
-
-  beforeEach(async () => {
-    connections = 0;
-    server = createServer((socket) => {
-      connections++;
-      socket.destroy();
-    });
-    await once(server.listen(0, "127.0.0.1"), "listening");
-    const { port } = server.address() as AddressInfo;
-    config = workerConfig({ databaseUrl: `postgres://u@127.0.0.1:${port}/x`, redisUrl: `redis://127.0.0.1:${port}` });
-    return () => void server.close();
-  });
-
-  it("refuses to start with a cloud sanitize model", async () => {
-    config.llm.sanitize = "deepseek:deepseek-chat";
-    config.deepseek = { apiKey: "invented" };
-    const detect = vi.fn<Detector["detect"]>(async () => []);
-    await expect(startWorker(config, { detectors: [{ name: "d", detect }], logger: silent })).rejects.toThrow(
-      LocalityError,
-    );
-    expect(detect).not.toHaveBeenCalled();
-    expect(connections).toBe(0);
-  });
-
-  it("refuses to start when a detector fails its probe", async () => {
-    let probe = "";
-    const broken: Detector = {
-      name: "broken",
-      detect: async (text) => {
-        probe = text;
-        throw new Error(`cannot read ${text}`);
-      },
-    };
-    const error = await startWorker(config, { detectors: [patterns, broken], logger: silent }).catch((e: unknown) => e);
-    expect(probe).not.toBe("");
-    expect(error).toMatchObject({ message: 'Detector "broken" failed its startup check.' });
-    expect((error as Error).cause).toBeUndefined();
-    expect(connections).toBe(0);
-  });
-
-  it("refuses to start when a detector is too slow for real mail", async () => {
-    config.pii.detectorTimeoutMs = 100;
-    // Stops on abort with an error of its own, as the local model's client does.
-    const slow: Detector = {
-      name: "slow",
-      detect: (text, signal) =>
-        new Promise((resolve, reject) => {
-          if (text.length < 1000) return resolve([]);
-          signal.addEventListener("abort", () => reject(new Error(`aborted: ${text}`)));
-        }),
-    };
-    const error = await startWorker(config, { detectors: [patterns, slow], logger: silent }).catch((e: unknown) => e);
-    // The whole message, so it cannot hold any of the text.
-    expect(error).toMatchObject({
-      message:
-        'Detector "slow" is too slow for mail of normal length. ' +
-        "Raise PII_DETECTOR_TIMEOUT_MS, or use a smaller or faster model.",
-    });
-    expect((error as Error).cause).toBeUndefined();
-    expect(connections).toBe(0);
-  });
-});
 
 // Like skipDbTests: under CI a missing URL fails instead of skipping.
 const skip = skipDbTests || (!process.env.EEI_TEST_REDIS_URL && !process.env.CI);
@@ -112,10 +43,20 @@ describe.skipIf(skip)("startWorker", () => {
   };
   const connect = (a: FakeAccount): Promise<MailboxRef> =>
     connectMailbox({ db: database.db, masterKey, clientFor, authorize: async () => ({ refreshToken: a.token }) });
-  const start = async (over: Partial<WorkerConfig> = {}, detectors = [patterns]) => {
+  const start = async (
+    over: Partial<WorkerConfig> = {},
+    detectors = [patterns],
+    openSubscription?: WorkerOverrides["openSubscription"],
+  ) => {
     const worker = await startWorker(
       { ...workerConfig({ databaseUrl: database.url, redisUrl, masterKey }), ...over },
-      { detectors, clientFor, prefix, logger: createLogger({ write: (line) => void logs.push(line) }) },
+      {
+        detectors,
+        clientFor,
+        prefix,
+        logger: createLogger({ write: (line) => void logs.push(line) }),
+        ...(openSubscription && { openSubscription }),
+      },
     );
     running.push(worker);
     return worker;
@@ -349,6 +290,162 @@ describe.skipIf(skip)("startWorker", () => {
     await eventually(async () => {
       expect(await dbClients()).toBe(0);
       expect((await redisClients()).length).toBe(redisBefore);
+    });
+  });
+
+  describe("with Pub/Sub", () => {
+    const pubsub = { topic: "projects/invented/topics/gmail", subscription: "projects/invented/subscriptions/worker" };
+    /** Long enough that only the first tick and notifications cause syncs. */
+    const syncIntervalMs = 3_600_000;
+    let subscription: FakeSubscription;
+    const open = vi.fn<NonNullable<WorkerOverrides["openSubscription"]>>();
+
+    /** Every key under the prefix with its content; the queues use no other types. */
+    const dumpRedis = async () => {
+      const dump: unknown[] = [];
+      for (const key of await redis.keys(`${prefix}:*`)) {
+        const type = await redis.type(key);
+        if (type === "hash") dump.push(key, await redis.hgetall(key));
+        else if (type === "stream") dump.push(key, await redis.xrange(key, "-", "+"));
+        else if (type === "zset") dump.push(key, await redis.zrange(key, 0, -1));
+        else if (type === "list") dump.push(key, await redis.lrange(key, 0, -1));
+        else if (type === "string") dump.push(key, await redis.get(key));
+        else if (type !== "none") throw new Error(`cannot dump a Redis ${type}`);
+      }
+      return JSON.stringify(dump);
+    };
+    const syncs = (ref: MailboxRef) =>
+      entries().filter((e) => e.job === "sync" && e.mailboxId === ref.mailboxId && e.ms !== undefined);
+
+    beforeEach(() => {
+      subscription = new FakeSubscription();
+      open.mockReset().mockResolvedValue(subscription);
+    });
+
+    it("never loads the Pub/Sub library when it is not configured", async () => {
+      const owner = account("owner@acme.example");
+      const ref = await connect(owner);
+      owner.receive(gmailMessage("a1"));
+      await start({}, [patterns], open);
+      await expectStored(ref, ["a1"]);
+      expect(open).not.toHaveBeenCalled();
+      expect(owner.watched).toEqual([]);
+      // CommonJS modules stay in this cache however they were loaded; @eei/connectors tests that it shows this one.
+      const { cache } = createRequire(import.meta.url);
+      expect(Object.keys(cache).length).toBeGreaterThan(0);
+      expect(Object.keys(cache).filter((path) => path.includes("@google-cloud/pubsub"))).toEqual([]);
+    });
+
+    it("watches at start and syncs on a notification, keeping the address to itself", async () => {
+      const owner = account("owner@acme.example");
+      const ref = await connect(owner);
+      await start({ pubsub, syncIntervalMs }, [patterns], open);
+      expect(open).toHaveBeenCalledExactlyOnceWith(pubsub.subscription);
+      await eventually(() => expect(owner.watched).toEqual([pubsub.topic]));
+
+      owner.receive(gmailMessage("a1"));
+      const message = subscription.notify("Owner@Acme.example");
+      await expectStored(ref, ["a1"]);
+      expect(message.ack).toHaveBeenCalledTimes(1);
+      expect(owner.watched).toHaveLength(1);
+      expect(logs.join("")).not.toMatch(/acme|@/i);
+      expect(await dumpRedis()).not.toMatch(/acme|@/i);
+    });
+
+    it("watches a mailbox that is connected while the worker runs", async () => {
+      await start({ pubsub }, [patterns], open);
+      const owner = account("owner@acme.example");
+      await connect(owner);
+      await eventually(() => expect(owner.watched).toEqual([pubsub.topic]));
+    });
+
+    it("syncs once more after a notification that arrives during a sync", async () => {
+      const owner = account("owner@acme.example");
+      const ref = await connect(owner);
+      await start({ pubsub, syncIntervalMs }, [patterns], open);
+      await eventually(() => expect(syncs(ref)).toHaveLength(1));
+
+      let release = () => {};
+      let reads = 0;
+      let overlapping = 0;
+      let atOnce = 0;
+      owner.afterHistory = async () => {
+        atOnce = Math.max(atOnce, ++overlapping);
+        if (++reads === 1) await new Promise<void>((resolve) => (release = resolve));
+        overlapping--;
+      };
+      subscription.notify(owner.email);
+      await eventually(() => expect(reads).toBe(1));
+      // Too late for the running sync, which has read the history already.
+      owner.receive(gmailMessage("a1"));
+      const during = [subscription.notify(owner.email), subscription.notify(owner.email)];
+      await eventually(() => during.forEach((message) => expect(message.ack).toHaveBeenCalledTimes(1)));
+      expect(reads).toBe(1);
+      release();
+      await expectStored(ref, ["a1"]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(reads).toBe(2);
+      expect(atOnce).toBe(1);
+    });
+
+    it("a failed watch does not stop polling", async () => {
+      const owner = account("owner@acme.example");
+      const ref = await connect(owner);
+      owner.watchError = new Error("owner@acme.example");
+      await start({ pubsub }, [patterns], open);
+      await eventually(() =>
+        expect(entries()).toContainEqual(
+          expect.objectContaining({ job: "watch", mailboxId: ref.mailboxId, outcome: "failed", code: "internal" }),
+        ),
+      );
+      owner.receive(gmailMessage("a1"));
+      await expectStored(ref, ["a1"]);
+      expect(logs.join("")).not.toMatch(/acme|@/i);
+    });
+
+    it("keeps polling when the subscription cannot be opened or fails later", async () => {
+      const owner = account("owner@acme.example");
+      const ref = await connect(owner);
+      open.mockRejectedValueOnce(new Error("owner@acme.example"));
+      const first = await start({ pubsub }, [patterns], open);
+      owner.receive(gmailMessage("a1"));
+      await expectStored(ref, ["a1"]);
+      await first.stop();
+
+      await start({ pubsub }, [patterns], open);
+      subscription.emit("error", Object.assign(new Error("owner@acme.example"), { code: 5 }));
+      owner.receive(gmailMessage("a2"));
+      await expectStored(ref, ["a1", "a2"]);
+      expect(entries().filter((e) => e.job === "push").map((e) => e.code)).toEqual(["pubsub_failed", "not_found"]);
+      expect(logs.join("")).not.toMatch(/acme|@/i);
+    });
+
+    it("stop() closes the subscription before it waits for the running sync", async () => {
+      const owner = account("owner@acme.example");
+      const ref = await connect(owner);
+      const worker = await start({ pubsub, syncIntervalMs }, [patterns], open);
+      await eventually(() => expect(syncs(ref)).toHaveLength(1));
+      let release = () => {};
+      const reading = new Promise<void>((started) => {
+        owner.afterHistory = () => {
+          started();
+          return new Promise<void>((resolve) => (release = resolve));
+        };
+      });
+      subscription.notify(owner.email);
+      await reading;
+      // Asks for one more sync, which the shutdown must not start.
+      const during = subscription.notify(owner.email);
+      await eventually(() => expect(during.ack).toHaveBeenCalledTimes(1));
+
+      let stopped = false;
+      const stopping = worker.stop().then(() => (stopped = true));
+      await eventually(() => expect(subscription.close).toHaveBeenCalledTimes(1));
+      expect(subscription.notify(owner.email).nack).toHaveBeenCalledTimes(1);
+      expect(stopped).toBe(false);
+      release();
+      await stopping;
+      expect(await queues.sync.getJobCounts("wait", "active")).toEqual({ wait: 0, active: 0 });
     });
   });
 

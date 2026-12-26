@@ -4,7 +4,7 @@ How to connect a Gmail mailbox and run the worker on your own machine or server.
 The worker reads new mail, removes personal data locally and stores only the
 sanitized result in Postgres.
 
-Not tried yet: real Google, and a real Ollama model. The automated tests use
+Not tried yet: real Google (Gmail and Pub/Sub), and a real Ollama model. The automated tests use
 stand-ins for both, so how fast a local model handles real mail is unknown.
 The steps in Google's console follow Google's documentation as read on 2026-12-26.
 
@@ -153,6 +153,78 @@ connecting are read on the first sync. `0` reads only mail that arrives after
 connecting. It is used once per mailbox: changing it later does not read older
 mail for a mailbox that has already been synced. Spam, trash, drafts, chats and
 promotions are skipped.
+
+## Faster syncs with Pub/Sub
+
+Optional. Without it the worker polls every `SYNC_INTERVAL_MS`. With it, Gmail also
+announces changes on a Google Cloud Pub/Sub topic, and the worker syncs that mailbox
+right away. The worker **pulls** the notifications, so it still needs no inbound port.
+Polling continues in any case, because Google may delay or drop notifications.
+
+This has **not been tried against real Google yet**. The commands follow Google's
+documentation. Use the same project as the OAuth client:
+
+```bash
+gcloud services enable pubsub.googleapis.com
+gcloud pubsub topics create gmail-changes
+
+# Lets Gmail publish to the topic
+gcloud pubsub topics add-iam-policy-binding gmail-changes \
+  --member=serviceAccount:gmail-api-push@system.gserviceaccount.com \
+  --role=roles/pubsub.publisher
+
+# A pull subscription, which is the default type
+gcloud pubsub subscriptions create gmail-changes-worker --topic=gmail-changes \
+  --min-retry-delay=10s --expiration-period=never
+
+# Lets the worker's account read it
+gcloud pubsub subscriptions add-iam-policy-binding gmail-changes-worker \
+  --member=serviceAccount:<worker account> --role=roles/pubsub.subscriber
+```
+
+If granting Gmail's publish right is refused, your organization may restrict sharing to its own
+domains; Gmail's service account then needs an exception.
+
+Set both variables in `.env`, as full names:
+
+```bash
+PUBSUB_TOPIC=projects/<project>/topics/gmail-changes
+PUBSUB_SUBSCRIPTION=projects/<project>/subscriptions/gmail-changes-worker
+```
+
+**Credentials.** The worker reads Pub/Sub with Google's
+[application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials),
+not with the mailbox's sign-in. On Google Cloud, attach the service account to the
+machine. Elsewhere, set `GOOGLE_APPLICATION_CREDENTIALS` to the path of a credentials
+file outside the repository, or run `gcloud auth application-default login` for a try
+on your own computer.
+
+**Notifications contain the mailbox's address.** They stay in Pub/Sub until the worker
+has handled them, for at most 7 days by default. The worker never logs the address or
+puts it into Redis.
+
+**Does it work?** After a start the log shows `"job":"watch"` with `watching` for each
+mailbox. Gmail then sends a first notification at once. Send a mail to the mailbox: a
+`"job":"sync"` line should follow within seconds instead of at the next poll. A watch
+ends after 7 days, so the worker renews it daily; after a failure it tries again an
+hour later.
+
+| Log line | Meaning |
+|---|---|
+| `watch`, `failed`, `fetch_failed` | Gmail refused the watch. Check the topic's full name and the publish right |
+| `push`, `subscription_error`, `not_found` | The subscription does not exist |
+| `push`, `subscription_error`, `permission_denied` or `unauthenticated` | The worker's account may not read the subscription |
+| `push`, `subscription_error`, `pubsub_failed` | Another failure; right after a start, usually missing credentials |
+| `push`, `subscription_closed` | Pub/Sub's library has given up, and notifications are off until the worker restarts |
+| `push`, `ignored`, `unknown_mailbox` | A notification for a mailbox that is not connected or is `needs_reauth` |
+
+The library retries short network problems by itself. After a permanent error, such as a
+missing subscription or permission, it stops: correct the cause and **restart the
+worker**. The same happens if Google cannot be reached for the first minutes after a
+start. Polling continues meanwhile, so no mail is missed.
+
+To turn it off, empty both variables and restart. Notifications that Gmail still sends
+stop within 7 days.
 
 ## When it does not start
 

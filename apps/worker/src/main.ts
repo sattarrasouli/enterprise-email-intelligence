@@ -1,13 +1,22 @@
-import { createGmailClient, type GmailClient } from "@eei/connectors";
+import {
+  createGmailClient,
+  type GmailClient,
+  openSubscription,
+  type PullSubscription,
+  subscriptionErrorCode,
+} from "@eei/connectors";
+import { type Db, findMailboxByEmail } from "@eei/db";
 import { createRegistry } from "@eei/llm";
 import { createSanitizer, type Detector } from "@eei/pii";
 import { loadWorkerConfig, type WorkerConfig } from "./config.js";
 import { createDetectors, probeDetectors, probeLimits } from "./detectors.js";
 import { startIngestWorker } from "./ingest-worker.js";
 import { createLogger, type Logger } from "./log.js";
+import { createWatches, startPush } from "./push.js";
 import { createQueues, DEFAULT_PREFIX } from "./queues.js";
 import { describeError, openDatabase, UserError } from "./startup.js";
-import { scheduleSyncs, startSyncWorker, watchSchedule } from "./sync-worker.js";
+import { scheduleSyncs, startSyncWorker, type SyncWorker, watchSchedule } from "./sync-worker.js";
+import { withTimeout } from "./timeout.js";
 
 const REDIS_TIMEOUT_MS = 10_000;
 /** Closing waits for Redis without limit. Giving up is safe: unfinished messages stay pending in Postgres. */
@@ -19,6 +28,8 @@ export interface WorkerOverrides {
   /** Keeps the queues of parallel tests apart. */
   prefix?: string;
   logger?: Logger;
+  /** Called only if Pub/Sub is configured. */
+  openSubscription?(name: string): Promise<PullSubscription>;
 }
 
 /** Checks everything it needs, then syncs and ingests until stopped. Rejects with nothing left open. */
@@ -48,12 +59,15 @@ export async function startWorker(
   }
 
   const shared = { db, masterKey, clientFor, redisUrl, prefix, logger };
+  const now = () => new Date();
+  const watches = config.pubsub && createWatches({ ...shared, topic: config.pubsub.topic, now });
   const sync = startSyncWorker({
     ...shared,
     queue: queues.sync,
     enqueue: queues.enqueueIngest,
     backfillDays: config.backfillDays,
-    now: () => new Date(),
+    now,
+    onSynced: watches?.ensure,
   });
   const schedule = watchSchedule(queues.sync, config.syncIntervalMs, logger);
   const ingest = startIngestWorker({
@@ -62,18 +76,44 @@ export async function startWorker(
     concurrency: config.ingestConcurrency,
   });
 
+  const open = overrides.openSubscription ?? openSubscription;
+  const { pubsub } = config;
+  const push = pubsub && (await openPush(() => open(pubsub.subscription), db, sync, logger));
+
   let stopped: Promise<void> | undefined;
   return {
     // Only a running sync worker creates the next tick, so closing it also stops the schedule. The entry
     // in Redis stays: removing it could end the schedule of a worker that has already replaced this one.
     stop: () =>
       (stopped ??= closeAll([
+        // First, so that no notification queues a sync from here on.
+        async () => push?.stop(),
         // The first call ends the checks at once; the queue must stay open for one in progress.
-        () => Promise.all([schedule.stop(), sync.close(), ingest.close()]),
+        () => Promise.all([schedule.stop(), watches?.stop(), sync.close(), ingest.close()]),
         () => queues.close(),
         () => db.close(),
       ])),
   };
+}
+
+/** Notifications only make syncs start sooner, so without them the worker still runs. */
+async function openPush(
+  open: () => Promise<PullSubscription>,
+  db: Db,
+  sync: SyncWorker,
+  logger: Logger,
+): Promise<{ stop(): Promise<void> } | undefined> {
+  try {
+    return startPush({
+      subscription: await open(),
+      mailboxIdFor: (email) => findMailboxByEmail(db, email),
+      enqueueSync: sync.requestSync,
+      logger,
+    });
+  } catch (error) {
+    logger.error({ job: "push", outcome: "subscription_error", code: subscriptionErrorCode(error) });
+    return undefined;
+  }
 }
 
 /** Runs the steps in order, and all of them even if one fails. */
@@ -85,16 +125,10 @@ async function closeAll(steps: (() => Promise<unknown>)[]): Promise<void> {
 
 /** Redis calls wait for a connection without limit, which would look like a start that hangs. */
 async function withinRedisTimeout(work: Promise<void>): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const timedOut = new Promise<never>((_, reject) => {
-    timer = setTimeout(reject, REDIS_TIMEOUT_MS);
-  });
   try {
-    await Promise.race([work, timedOut]);
+    await withTimeout(work, REDIS_TIMEOUT_MS);
   } catch {
     throw new UserError("Redis cannot be used. Check REDIS_URL and that Redis is running.");
-  } finally {
-    clearTimeout(timer);
   }
 }
 

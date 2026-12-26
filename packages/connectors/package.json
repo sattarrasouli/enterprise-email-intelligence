@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@eei/core": "workspace:*",
+    "@google-cloud/pubsub": "^6.5.2",
     "@googleapis/gmail": "^22.2.0",
     "google-auth-library": "^11.4.1",
     "html-to-text": "^10.0.1",

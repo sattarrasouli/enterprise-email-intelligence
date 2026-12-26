@@ -37,6 +37,25 @@ export async function listActiveMailboxes(db: Db): Promise<MailboxRef[]> {
   }
 }
 
+/**
+ * Finds the active mailbox with this address, ignoring case. Spans all orgs, like `listActiveMailboxes`;
+ * if several orgs connected the same address, the oldest mailbox is returned.
+ */
+export async function findMailboxByEmail(db: Db, email: string): Promise<MailboxRef | null> {
+  try {
+    const [row] = await rawDb(db)
+      .select({ orgId: mailboxes.orgId, mailboxId: mailboxes.id })
+      .from(mailboxes)
+      // Addresses are stored in lower case.
+      .where(and(eq(mailboxes.email, email.toLowerCase()), eq(mailboxes.status, "active")))
+      .orderBy(mailboxes.createdAt)
+      .limit(1);
+    return row ?? null;
+  } catch (error) {
+    throw toDbError(error);
+  }
+}
+
 /** Connects a mailbox, or reconnects it with a new token while keeping its cursor. */
 export async function upsertMailbox(
   tx: OrgTx,

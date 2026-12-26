@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDb, type Db, migrateDb, rawDb, withOrg } from "./client.js";
 import { DbError } from "./errors.js";
-import { getMailbox, listActiveMailboxes, markNeedsReauth, upsertMailbox } from "./mailboxes.js";
+import { findMailboxByEmail, getMailbox, listActiveMailboxes, markNeedsReauth, upsertMailbox } from "./mailboxes.js";
 import { insertNeedsReview, messageExists } from "./messages.js";
 import { addPending, listPending, removePending } from "./pending.js";
 import { auditLog, mailboxes, messages, orgs, pendingMessages, piiVault } from "./schema.js";
@@ -29,6 +29,7 @@ async function expectConnectionErrors(url: string, code: RegExp): Promise<void> 
     () => withOrg(db, randomUUID(), async () => {}),
     () => createOrg(db, "Org", masterKey),
     () => listActiveMailboxes(db),
+    () => findMailboxByEmail(db, "owner@acme.example"),
     () => migrateDb(url),
   ];
   try {

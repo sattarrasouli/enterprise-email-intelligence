@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import * as pii from "@eei/pii";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Db, withOrg } from "./client.js";
-import { advanceCursor, getMailbox, markBackfilled, markNeedsReauth, upsertMailbox } from "./mailboxes.js";
+import { advanceCursor, findMailboxByEmail, getMailbox, markBackfilled, markNeedsReauth, upsertMailbox } from "./mailboxes.js";
 import { auditLog } from "./schema.js";
 import { expectNoLeak } from "./no-leak.test-util.js";
 import { createTestDb, skipDbTests } from "./testing.js";
@@ -121,6 +121,21 @@ describe.skipIf(skipDbTests)("mailboxes", () => {
     expect((await read()).status).toBe("active");
     await needsReauth(2);
     expect((await read()).status).toBe("needs_reauth");
+  });
+
+  it("finds an active mailbox by its address, as ids only", async () => {
+    const email = `finder-${orgId}@acme.example`;
+    const connected = await withOrg(db, orgId, (tx) =>
+      upsertMailbox(tx, { email, refreshToken: "refresh-secret", historyId: "1" }, key),
+    );
+    const ref = { orgId, mailboxId: connected.mailboxId };
+    expect(await findMailboxByEmail(db, email)).toEqual(ref);
+    expect(await findMailboxByEmail(db, email.toUpperCase())).toEqual(ref);
+    expect(await findMailboxByEmail(db, `other-${email}`)).toBeNull();
+    // Not a pattern.
+    expect(await findMailboxByEmail(db, "%")).toBeNull();
+    await withOrg(db, orgId, (tx) => markNeedsReauth(tx, ref.mailboxId, 1));
+    expect(await findMailboxByEmail(db, email)).toBeNull();
   });
 
   it("audits every connect", async () => {

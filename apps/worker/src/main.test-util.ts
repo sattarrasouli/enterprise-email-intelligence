@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { ConnectorError, type GmailClient, type GmailMessage } from "@eei/connectors";
+import { EventEmitter } from "node:events";
+import { ConnectorError, type GmailClient, type GmailMessage, type PullSubscription } from "@eei/connectors";
 import { createDb, listPending, type MailboxRef, withOrg } from "@eei/db";
 import { createTestDb } from "@eei/db/testing";
 import pg from "pg";
+import { vi } from "vitest";
 import type { WorkerConfig } from "./config.js";
 import type { MessageRow } from "./ingest.test-util.js";
 
@@ -19,6 +21,12 @@ export class FakeAccount {
   beforeFetch: (id: string) => void | Promise<void> = () => {};
   /** Set to make every sync of this account fail. */
   syncError: Error | undefined;
+  /** The topic of every watch asked for, in order. */
+  readonly watched: string[] = [];
+  /** Set to make every watch of this account fail. */
+  watchError: Error | undefined;
+  /** Runs after each read of the history, before the answer arrives; may wait. */
+  afterHistory: () => void | Promise<void> = () => {};
 
   constructor(email: string, token: string) {
     this.email = email;
@@ -51,7 +59,9 @@ export class FakeAccount {
       listHistory: async (start) => {
         checkSync();
         const seen = Number(start) - FIRST_HISTORY_ID;
-        return { addedIds: inbox.slice(seen).map((message) => message.id), historyId: historyId() };
+        const answer = { addedIds: inbox.slice(seen).map((message) => message.id), historyId: historyId() };
+        await this.afterHistory();
+        return answer;
       },
       getMessage: async (id) => {
         check();
@@ -62,10 +72,29 @@ export class FakeAccount {
         if (!message) throw new ConnectorError("not_found");
         return message;
       },
-      watch: async () => {
-        throw new Error("not used");
+      watch: async (topic) => {
+        check();
+        this.watched.push(topic);
+        if (this.watchError) throw this.watchError;
+        return { expiresAt: new Date(Date.now() + 7 * 24 * 3_600_000) };
       },
     };
+  }
+}
+
+/** A Pub/Sub subscription in memory. */
+export class FakeSubscription extends EventEmitter implements PullSubscription {
+  readonly close = vi.fn(async () => {});
+
+  deliver(data: string) {
+    const message = { data: Buffer.from(data), ack: vi.fn<() => void>(), nack: vi.fn<() => void>() };
+    this.emit("message", message);
+    return message;
+  }
+
+  /** What Gmail publishes when something changed in a mailbox. */
+  notify(emailAddress: string) {
+    return this.deliver(JSON.stringify({ emailAddress, historyId: 12345 }));
   }
 }
 
