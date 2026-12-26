@@ -1,0 +1,67 @@
+import { type Job, Worker } from "bullmq";
+import { endsInReview, type IngestDeps, ingestMessage, type IngestOutcome, storeNeedsReview } from "./ingest.js";
+import type { Logger } from "./log.js";
+import { DEFAULT_PREFIX, INGEST_QUEUE, type IngestJob, IngestJobSchema } from "./queues.js";
+import { toSafeError } from "./safe-error.js";
+
+export interface IngestWorkerOptions extends IngestDeps {
+  redisUrl: string;
+  /** Must match the prefix given to `createQueues`. */
+  prefix?: string;
+  concurrency: number;
+  logger: Logger;
+}
+
+const JOB = "ingest";
+
+/** Runs ingest jobs until closed. Only IDs, outcomes and error codes reach Redis and the log. */
+export function startIngestWorker(options: IngestWorkerOptions): Worker<IngestJob, IngestOutcome> {
+  const { redisUrl, prefix = DEFAULT_PREFIX, concurrency, logger, ...deps } = options;
+
+  const worker = new Worker<IngestJob, IngestOutcome>(
+    INGEST_QUEUE,
+    async (job) => {
+      const startedAt = Date.now();
+      try {
+        const data = IngestJobSchema.parse(job.data);
+        const isLast = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+        const outcome = await ingestMessage(deps, data, { isLast });
+        logger.info({ ...data, job: JOB, outcome, ms: Date.now() - startedAt });
+        return outcome;
+      } catch (error) {
+        throw toSafeError(error);
+      }
+    },
+    {
+      connection: { url: redisUrl },
+      prefix,
+      concurrency,
+      // NER keeps the event loop busy, which delays lock renewal; a lost lock would run the job twice.
+      lockDuration: 120_000,
+    },
+  );
+
+  /** Never rejects: nothing awaits an event handler. */
+  async function onFailed(job: Job<IngestJob> | undefined, error: unknown): Promise<void> {
+    // BullMQ's own failures, such as a job that stalled too often, become `internal`.
+    const { code } = toSafeError(error);
+    const data = IngestJobSchema.safeParse(job?.data).data;
+    // Set only when BullMQ will not run the job again.
+    const isFinal = job?.finishedOn !== undefined;
+    logger.warn({ ...data, job: JOB, outcome: isFinal ? "failed" : "retry", code });
+    if (!isFinal || !data || !endsInReview(code)) return;
+    try {
+      // Keeps an existing row as it is.
+      await storeNeedsReview(deps.db, data, "internal");
+      logger.warn({ ...data, job: JOB, outcome: "needs_review" });
+    } catch (e) {
+      // Still pending, so the next sync queues it again.
+      logger.error({ ...data, job: JOB, outcome: "failed", code: toSafeError(e).code });
+    }
+  }
+  worker.on("failed", (job, error) => void onFailed(job, error));
+  // Without a listener a lost Redis connection crashes the process.
+  worker.on("error", (error) => logger.error({ job: JOB, outcome: "worker_error", code: toSafeError(error).code }));
+
+  return worker;
+}
