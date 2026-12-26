@@ -52,7 +52,8 @@ describe("pattern detector", () => {
       paths.push(hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/, "$1-$2-$3-$4-$5"));
     }
     const t = paths.map((path) => `https://acme.example/docs/${path}/view www.acme.example/${path}`).join("\n");
-    expect((await spans(t, "URL")).concat(await spans(t, "EMAIL"))).toEqual([]);
+    const found = (await detector.detect(t, sig())).filter((d) => d.type === "URL" || d.type === "EMAIL");
+    expect(found.map((d) => t.slice(d.start, d.end))).toEqual([]);
   });
   it("detects PHONE", async () => {
     expect(await spans("call +39 347 123 4567", "PHONE")).toEqual(["+39 347 123 4567"]);
