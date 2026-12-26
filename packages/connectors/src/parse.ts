@@ -12,7 +12,7 @@ import { z } from "zod";
 import { ConnectorError } from "./errors.js";
 import { cleanText, startsWithUrl, stripNul, stripUrlQueries } from "./text.js";
 
-const GmailMessageSchema = z.object({
+export const GmailMessageSchema = z.object({
   id: z.string(),
   threadId: z.string(),
   labelIds: z.array(z.string()),
