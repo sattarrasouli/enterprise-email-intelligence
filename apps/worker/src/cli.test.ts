@@ -11,7 +11,7 @@ import {
 } from "@eei/db";
 import { skipDbTests } from "@eei/db/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { authorizeInBrowser, connectMailbox, type ConnectDeps, runCli } from "./cli.js";
+import { authorizeInBrowser, connectMailbox, type ConnectDeps, crashHandler, runCli } from "./cli.js";
 import { createWorkerDb, FakeAccount, type WorkerDb } from "./main.test-util.js";
 
 const google = { clientId: "invented-id", clientSecret: "invented-secret" };
@@ -38,6 +38,17 @@ describe("runCli", () => {
     expect(await runCli(["mailbox:retry", "one", "two"], {}, io)).toBe(2);
     expect(new Set(lines).size).toBe(1);
     expect(lines.slice(0, 1)).toEqual(["usage: cli <db:migrate | mailbox:connect | mailbox:status | mailbox:retry [mailbox ID]>"]);
+  });
+});
+
+describe("crashHandler", () => {
+  it("prints a fixed text instead of the error and exits with a failure", () => {
+    const { lines, io } = capture();
+    const exit = vi.fn<(code: number) => void>();
+    const handle: (error: Error) => void = crashHandler(io, exit);
+    handle(new Error("postgres://owner:hidden@db.example/x"));
+    expect(lines).toEqual(["error: Unexpected failure (internal)."]);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 });
 

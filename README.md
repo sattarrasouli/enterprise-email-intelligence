@@ -92,6 +92,8 @@ Do not expose Postgres or Redis publicly.
 - **Layered detection.** (a) Regexes with validators: libphonenumber, IBAN
   checksums, Luhn, codice fiscale, SSN, prefixed and keyword-led account IDs,
   EN/IT street addresses, keyword-anchored birth dates, personal URLs, IPs.
+  Email addresses are also found percent-encoded or as base64 or hex, as tracking
+  links carry them; of links behind HTML text only the scheme and host are kept.
   (b) A multilingual NER model (`Xenova/distilbert-base-multilingual-cased-ner-hrl`)
   on CPU via transformers.js. Its output has no character offsets, so tokens are
   aligned back to the source text. Chunks are sized by the model's own tokenizer
@@ -185,6 +187,9 @@ in both runs; the detectors have not been tuned to this corpus yet.
 - Partial leaks of quasi, special, EMAIL, ADDRESS, URL, IP and DATE_OF_BIRTH
   values are scored by whole-value matching, so a partly surviving value can count as caught. PERSON
   (any name part) and digit-bearing types (any 6-digit run) are scored stricter.
+- Addresses written to be unreadable for machines (`mario at example dot com`), hashed
+  or encrypted ones, and links that the sender broke across lines are not recognized
+  as addresses.
 - The corpus is synthetic (templates plus paraphrases, invented names, fictional
   domains). Real mail will be messier. Phone numbers are random numbers that
   pass libphonenumber validation, not reserved fiction ranges.

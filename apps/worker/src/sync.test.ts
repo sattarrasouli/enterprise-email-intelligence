@@ -74,7 +74,7 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
     await withOrg(db, ref.orgId, (tx) => markNeedsReauth(tx, ref.mailboxId, connectionVersion));
   };
   const expired = () => gmail.listHistory.mockRejectedValueOnce(new ConnectorError("history_expired"));
-  const after = (offset: number) => `after:${Math.floor((connectedAt + offset) / 1000)}`;
+  const after = (offset: number) => `after:${Math.floor((connectedAt + offset) / 1000)} -category:promotions`;
   const jobs = (ids: string[]) => ids.map((messageId) => ({ ...ref, messageId }));
 
   beforeAll(async () => {

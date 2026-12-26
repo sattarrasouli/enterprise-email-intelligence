@@ -244,6 +244,25 @@ describe("sanitizer", () => {
     expect(r.email.to).toEqual([{ display: "[PERSON_1] <[EMAIL_2]>", domain: "other.io", internal: false }]);
   });
 
+  it.each([
+    ["x@Mail.Example.co.uk", "mail.example.co.uk"],
+    ["x@xn--mller-kva.example", "xn--mller-kva.example"],
+    ["x@müller.example", "müller.example"],
+    ["mario@[192.168.1.5]", ""],
+    ["mario@192.168.1.5", ""],
+    ["mario@rossi.example tel 3331234567", ""],
+    ["mario@Mario Rossi", ""],
+    ["mario@rossi", ""],
+    ["mario%40rossi.example", ""],
+    ["a@mario%40rossi.example", ""],
+    ["a@-x.example", ""],
+    ["a@x..example", ""],
+    [`a@${"x.".repeat(130)}example`, ""],
+  ])("keeps the domain of %s only if it is a hostname", async (address, domain) => {
+    const r = await createSanitizer([none], OPTS).sanitize(email({ from: { email: address } }), new ThreadTokens());
+    expect(r.ok && r.email.from).toEqual({ display: "[EMAIL_1]", domain, internal: false });
+  });
+
   it("generalizes age and city", async () => {
     const llm = quoteDetector("llm", [["living in Rome", "LOCATION"]]);
     const r = await createSanitizer([pattern(), llm], OPTS).sanitize(

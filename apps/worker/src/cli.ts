@@ -183,6 +183,14 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
   }
 }
 
+/** For errors outside any command's control. Node would print the whole error, which may quote secrets. */
+export const crashHandler = (io: CliIo, exit: (code: number) => void) => (): void => {
+  io.err(`error: ${describeError(undefined)}`);
+  exit(1);
+};
+
 if (import.meta.main) {
-  process.exitCode = await runCli(process.argv.slice(2), process.env, { out: console.log, err: console.error });
+  const io: CliIo = { out: console.log, err: console.error };
+  process.on("uncaughtException", crashHandler(io, process.exit));
+  process.exitCode = await runCli(process.argv.slice(2), process.env, io);
 }

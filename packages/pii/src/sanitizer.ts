@@ -116,12 +116,22 @@ function rewrite(
   return { text: text + rest, tripwireView: tripwireView + rest };
 }
 
+const LABEL = "[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]{0,61}[\\p{L}\\p{M}\\p{N}])?";
+/** At least two labels, the last one starting with a letter, so no IP address. Unicode names are allowed. */
+const HOSTNAME_RE = new RegExp(`^(?=.{1,253}$)(?:${LABEL}\\.)+(?=\\p{L})${LABEL}$`, "u");
+
+/** The domain is stored as it is, so anything else a malformed address has after its `@` is dropped. */
+function domainOf(address: string): string {
+  const at = address.lastIndexOf("@");
+  const domain = at < 0 ? "" : address.slice(at + 1).trim().toLowerCase();
+  return HOSTNAME_RE.test(domain) ? domain : "";
+}
+
 function sanitizeAddress(a: Address, tokens: ThreadTokens, orgDomains: readonly string[]): SanitizedAddress {
   const name = a.name?.trim();
   const personToken = name ? tokens.tokenFor("PERSON", name) : null;
   const emailToken = tokens.tokenFor("EMAIL", a.email);
-  const at = a.email.lastIndexOf("@");
-  const domain = at < 0 ? "" : a.email.slice(at + 1).trim().toLowerCase();
+  const domain = domainOf(a.email);
   return {
     display: markSanitized(personToken ? `${personToken} <${emailToken}>` : emailToken),
     domain,
