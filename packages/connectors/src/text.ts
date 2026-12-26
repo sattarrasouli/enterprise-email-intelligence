@@ -2,31 +2,54 @@ export const MAX_TEXT_CHARS = 50_000;
 /** How far before the limit a newline is still preferred over any whitespace. */
 const NEWLINE_WINDOW = 2_000;
 
-const URL_PATTERN = /(?:https?:\/\/|www\.|mailto:)[^\s<>"]+/giu;
+const URL_START = "(?:https?://|www\\.|mailto:)";
+const URL_END = /[\s<>"“”«»]/u;
 const TRAILING_PUNCTUATION = new Set([".", ",", ";", ":", "!", "?", "'"]);
 const OPENER_BY_CLOSER: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+/** Quotes that double as apostrophes end a URL only when the matching quote opened it. */
+const OPENER_BY_QUOTE: Record<string, string> = { "'": "'", "’": "‘" };
 
 export const stripNul = (s: string): string => s.replaceAll("\u0000", "");
 
-const count = (s: string, char: string): number => s.split(char).length - 1;
+export const startsWithUrl = (s: string): boolean => new RegExp(`^${URL_START}`, "iu").test(s);
 
-/** Drops the query and fragment of one URL match, keeping punctuation that belongs to the sentence. */
+/** Where the URL at `start` ends: at whitespace, or at a bracket or quote that it did not open. */
+function urlEnd(s: string, start: number): number {
+  const openedBy = s[start - 1];
+  const depth: Record<string, number> = {};
+  let i = start;
+  for (; i < s.length && !URL_END.test(s[i]!); i++) {
+    const char = s[i]!;
+    if (openedBy !== undefined && OPENER_BY_QUOTE[char] === openedBy) break;
+    if (char === "(" || char === "[" || char === "{") depth[char] = (depth[char] ?? 0) + 1;
+    const opener = OPENER_BY_CLOSER[char];
+    if (opener === undefined) continue;
+    if (!depth[opener]) break;
+    depth[opener]--;
+  }
+  return i;
+}
+
+/** Drops the query and fragment of one URL, keeping punctuation that belongs to the sentence. */
 function stripQuery(url: string): string {
   const start = url.search(/[?#]/);
   if (start < 0) return url;
-  const unmatched: Record<string, number> = {};
-  for (const [closer, opener] of Object.entries(OPENER_BY_CLOSER)) {
-    unmatched[closer] = count(url, closer) - count(url, opener);
-  }
   let end = url.length;
-  for (; end > start; end--) {
-    const char = url[end - 1]!;
-    if (TRAILING_PUNCTUATION.has(char)) continue;
-    const excess = unmatched[char] ?? 0;
-    if (excess <= 0) break;
-    unmatched[char] = excess - 1;
-  }
+  while (end > start && TRAILING_PUNCTUATION.has(url[end - 1]!)) end--;
   return url.slice(0, start) + url.slice(end);
+}
+
+/** Removes the query and fragment of every URL, in one pass over the text. */
+export function stripUrlQueries(s: string): string {
+  const pattern = new RegExp(URL_START, "giu");
+  let out = "";
+  let copied = 0;
+  for (let m = pattern.exec(s); m; m = pattern.exec(s)) {
+    const end = urlEnd(s, m.index);
+    out += s.slice(copied, m.index) + stripQuery(s.slice(m.index, end));
+    copied = pattern.lastIndex = end;
+  }
+  return out + s.slice(copied);
 }
 
 /**
@@ -45,5 +68,5 @@ function truncate(s: string): string {
 
 /** Removes NUL characters and URL queries/fragments, then applies the length limit. */
 export function cleanText(s: string): string {
-  return truncate(stripNul(s).replace(URL_PATTERN, stripQuery));
+  return truncate(stripUrlQueries(stripNul(s)));
 }

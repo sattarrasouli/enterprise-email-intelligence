@@ -1,5 +1,5 @@
 import { type Address, type RawEmail, RawEmailSchema } from "@eei/core";
-import { convert, type HtmlToTextOptions } from "html-to-text";
+import { convert, type FormatCallback, type HtmlToTextOptions } from "html-to-text";
 import { finished } from "node:stream/promises";
 import {
   type AddressObject,
@@ -10,7 +10,7 @@ import {
 } from "mailparser";
 import { z } from "zod";
 import { ConnectorError } from "./errors.js";
-import { cleanText, stripNul } from "./text.js";
+import { cleanText, startsWithUrl, stripNul, stripUrlQueries } from "./text.js";
 
 const GmailMessageSchema = z.object({
   id: z.string(),
@@ -32,26 +32,88 @@ const block = (selector: string) => ({
 });
 const heading = (selector: string) => ({ selector, options: { uppercase: false } });
 
+type DomNode = { type: string; data?: string; children?: DomNode[] };
+
+const domText = (node: DomNode): string =>
+  node.type === "text" ? (node.data ?? "") : (node.children ?? []).map(domText).join("");
+
+/** The address, number or URL a link points to, without query or fragment. */
+const linkTarget = (href: string): string =>
+  href
+    .trim()
+    .replace(/^(?:mailto|tel):/i, "")
+    .split(/[?#]/)[0]!;
+
+/**
+ * Writes a link as `text [target]`, set apart from what precedes it and closed by a bracket, so
+ * neighbouring names never merge with the URL. Visible URLs are bracketed for the same reason.
+ */
+const formatLink: FormatCallback = (elem, walk, builder) => {
+  const node = elem as DomNode & { attribs?: { href?: string } };
+  const target = linkTarget(node.attribs?.href ?? "");
+  const shown = domText(node).trim();
+  const visible = shown !== "" && (startsWithUrl(shown) || linkTarget(shown) === target);
+  if (!target && !visible) return walk(elem.children, builder);
+
+  // Whitespace only: separates from preceding text without doubling spaces.
+  builder.addInline(" ");
+  if (visible) builder.addInline("[", { noWordTransform: true });
+  walk(elem.children, builder);
+  if (visible) builder.addInline("]", { noWordTransform: true });
+  const repeated = visible && stripUrlQueries(shown) === target;
+  if (target && !repeated) builder.addInline(` [${target}]`, { noWordTransform: true });
+};
+
 /** No wrapping or upper-casing, and one line per table cell, so names and numbers stay intact. */
 const HTML_OPTIONS: HtmlToTextOptions = {
   wordwrap: false,
   // Convert the whole document: concatenated HTML parts can have content outside <body>.
   baseElements: { selectors: [] },
+  formatters: { link: formatLink },
   selectors: [
     { selector: "head", format: "skip" },
     { selector: "img", format: "skip" },
-    { selector: "a", options: { hideLinkHrefIfSameAsText: true } },
+    { selector: "a", format: "link" },
     ...["h1", "h2", "h3", "h4", "h5", "h6"].map(heading),
     ...["tr", "td", "th"].map(block),
   ],
 };
 
-/** The parts of MailParser's internal MIME tree that are read here; its typings leave them out. */
-type MimeNode = { contentType: string; textContent?: string; children: MimeNode[] };
+type AttachmentMeta = { filename: string | undefined; contentType: string };
+
+/**
+ * The parts of MailParser's internal MIME tree that are used here; its typings leave
+ * them out. package.json pins mailparser to an exact version because an upgrade could change them.
+ */
+type MimeNode = {
+  contentType: string;
+  textContent?: string;
+  children: MimeNode[];
+  root?: boolean;
+  isAttachment?: boolean;
+  headers: Map<string, unknown>;
+};
 type ParserInternals = { tree: MimeNode; getTextContent(): MessageText };
 
 const hasPlainText = (node: MimeNode): boolean =>
   (node.contentType === "text/plain" && !!node.textContent?.trim()) || node.children.some(hasPlainText);
+
+/** The filename in Content-Disposition; a Content-Type `name=` alone does not make a file. */
+const dispositionFilename = (node: MimeNode): string | undefined =>
+  (node.headers.get("content-disposition") as { params?: { filename?: string } } | undefined)?.params?.filename;
+
+/**
+ * MailParser treats an inline text part as body even when it is a named file. Removes the content of
+ * every such part below the root and returns what is needed to list it instead.
+ */
+function takeInlineFiles(node: MimeNode): AttachmentMeta[] {
+  const found = node.children.flatMap(takeInlineFiles);
+  const isText = node.contentType === "text/plain" || node.contentType === "text/html";
+  const filename = dispositionFilename(node);
+  if (node.root || node.isAttachment || !isText || filename === undefined) return found;
+  delete node.textContent;
+  return [{ filename, contentType: node.contentType }, ...found];
+}
 
 /**
  * Turns every HTML part that no plain text alternative covers into a plain text part, so MailParser
@@ -66,8 +128,6 @@ function convertUncoveredHtml(node: MimeNode, covered = false): void {
   for (const child of node.children) convertUncoveredHtml(child, skip);
 }
 
-type AttachmentMeta = { filename: string | undefined; contentType: string };
-
 /**
  * `simpleParser` cannot choose the HTML conversion part by part (its own only runs beside some text
  * parts, and wraps lines), so this drives MailParser itself. Attachment content is discarded unread.
@@ -76,7 +136,9 @@ async function readMime(raw: Buffer) {
   const parser = new MailParser({ skipHtmlToText: true, skipTextToHtml: true, checksumAlgo: false });
   const internals = parser as unknown as ParserInternals;
   const assemble = internals.getTextContent.bind(parser);
+  let inlineFiles: AttachmentMeta[] = [];
   internals.getTextContent = () => {
+    inlineFiles = takeInlineFiles(internals.tree);
     convertUncoveredHtml(internals.tree);
     return assemble();
   };
@@ -94,7 +156,7 @@ async function readMime(raw: Buffer) {
     }
   }
   const { subject, from, to, cc } = parser;
-  return { subject, from, to, cc, text: text.trim(), attachments };
+  return { subject, from, to, cc, text: text.trim(), attachments: [...attachments, ...inlineFiles] };
 }
 
 const flatten = (entries: readonly EmailAddress[]): EmailAddress[] =>

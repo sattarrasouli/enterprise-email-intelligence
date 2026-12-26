@@ -169,6 +169,65 @@ describe("parseGmailMessage", () => {
     expect(email.text).toBe("In allegato.\nAttachment: note.txt (text/plain)\nAttachment: page.html (text/html)");
   });
 
+  const html = async (body: string) =>
+    (await parse(...HEADERS, "Content-Type: text/html; charset=utf-8", "", body)).text;
+  const PIXEL = '<a href="https://t.example/x?u=1"><img src="p.png"></a>';
+
+  it.each([
+    [`${PIXEL}Marco Rossi ha scritto`, "[https://t.example/x]Marco Rossi ha scritto"],
+    [`${PIXEL}<span>marco.rossi@example.com</span> ok`, "[https://t.example/x]marco.rossi@example.com ok"],
+    ['<a href="https://x.example/a?u=1">Apri</a>Marco Rossi', "Apri [https://x.example/a]Marco Rossi"],
+    ['<a href="https://t.example/x"><img src="p.png"></a>Marco Rossi', "[https://t.example/x]Marco Rossi"],
+    ['<a href="https://x.example/a?n=Marco Rossi&t=+39 333 1234567">profilo</a>', "profilo [https://x.example/a]"],
+    ['<a href="https://x.example/a?u=1">https://x.example/a?u=1</a>Marco Rossi', "[https://x.example/a]Marco Rossi"],
+    [
+      '<a href="https://t.example/c?u=1">www.x.example/a?u=2</a>Marco Rossi',
+      "[www.x.example/a] [https://t.example/c]Marco Rossi",
+    ],
+    [`Marco Rossi${PIXEL}`, "Marco Rossi [https://t.example/x]"],
+    ['Marco Rossi<a href="https://x.example/a?u=1">https://x.example/a?u=1</a> ok', "Marco Rossi [https://x.example/a] ok"],
+    ['Marco Rossi<a href="https://x.example/a#f">Apri</a>', "Marco Rossi Apri [https://x.example/a]"],
+    ['Scrivi a <a href="mailto:anna@x.example?subject=Ciao Marco">Anna</a>Rossi', "Scrivi a Anna [anna@x.example]Rossi"],
+    ['<a href="mailto:anna@x.example?subject=a">anna@x.example</a>Marco', "[anna@x.example]Marco"],
+    ['<a href="tel:+39 333 1234567?x=segreto">Chiama</a>Marco', "Chiama [+39 333 1234567]Marco"],
+    ['<a href="#top">Su</a> e <a>niente</a>', "Su e niente"],
+  ])("keeps the text around a link: %s", async (source, expected) => {
+    expect(await html(source)).toBe(expected);
+  });
+
+  const inline = (type: string, disposition: string) =>
+    part("mix", type, "FILE CONTENT", `Content-Disposition: ${disposition}`);
+
+  it.each([
+    ["text/plain", 'inline; filename="Marco_Rossi_note.txt"', "Marco Rossi note.txt"],
+    ["text/html", 'inline; filename="page.html"', "page.html"],
+    ["text/plain", "inline; filename*=utf-8''Niccol%C3%B2.txt", "Niccolò.txt"],
+    ["text/plain", 'inline; filename=""', "unnamed"],
+  ])("lists an inline %s file without its content (%s)", async (type, disposition, name) => {
+    const email = await withAttachments(inline(type, disposition));
+    expect(email.text).toBe(`In allegato.\nAttachment: ${name} (${type})`);
+  });
+
+  it("does not let an inline file stand in for the plain alternative", async () => {
+    const email = await parse(
+      ...HEADERS,
+      "Content-Type: multipart/alternative; boundary=alt",
+      "",
+      ...part("alt", "text/plain", "FILE CONTENT", 'Content-Disposition: inline; filename="n.txt"'),
+      ...part("alt", "text/html", "<p>corpo</p>"),
+      "--alt--",
+      "",
+    );
+    expect(email.text).toBe("corpo\nAttachment: n.txt (text/plain)");
+  });
+
+  it("treats a part with only a Content-Type name, and a root part with a filename, as body", async () => {
+    const named = await withAttachments(part("mix", 'text/plain; name="x.txt"', "corpo", "Content-Disposition: inline"));
+    expect(named.text).toMatch(/^In allegato\.\n+corpo$/);
+    const root = await parse(...HEADERS, 'Content-Disposition: inline; filename="x.txt"', "", "corpo");
+    expect(root.text).toBe("corpo");
+  });
+
   it("decodes ISO-8859-1 quoted-printable", async () => {
     const email = await parse(
       ...HEADERS,

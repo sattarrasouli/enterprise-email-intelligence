@@ -25,6 +25,22 @@ describe("cleanText", () => {
     expect(cleanText(input)).toBe(expected);
   });
 
+  it.each([
+    ["[https://x.example/a?b=c]Marco", "[https://x.example/a]Marco"],
+    ["(https://x.example/a#f)Marco Rossi", "(https://x.example/a)Marco Rossi"],
+    ["{https://x.example/a?b=c}Marco", "{https://x.example/a}Marco"],
+    ["'https://x.example/a?b=c'Marco", "'https://x.example/a'Marco"],
+    ["‘https://x.example/a?b=c’Marco", "‘https://x.example/a’Marco"],
+    ["«https://x.example/a?b=c»Marco", "«https://x.example/a»Marco"],
+    ["“https://x.example/a?b=c”Marco", "“https://x.example/a”Marco"],
+    ["[https://t.example/x]Marco#3", "[https://t.example/x]Marco#3"],
+    ["[https://x.example/a?q=1][https://x.example/b?q=2]ok", "[https://x.example/a][https://x.example/b]ok"],
+    ["https://x.example/a?n=D'Angelo ok", "https://x.example/a ok"],
+    ["https://x.example/a?i[0]=Marco ok", "https://x.example/a ok"],
+  ])("keeps the text after a delimited URL: %s", (input, expected) => {
+    expect(cleanText(input)).toBe(expected);
+  });
+
   it("removes NUL characters", () => {
     expect(cleanText("Ma\u0000rco")).toBe("Marco");
   });
