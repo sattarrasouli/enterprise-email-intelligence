@@ -1,4 +1,5 @@
 import type { Address, Detection, EntityType } from "@eei/core";
+import { AT } from "./detectors/encoded.js";
 
 const MIN_NAME_LENGTH = 3;
 const WORD = "[\\p{L}\\p{M}\\p{N}_]";
@@ -25,6 +26,17 @@ function namePatterns(name: string): RegExp[] {
   return [...new Set(sources)].map((s) => new RegExp(`(?<!${WORD})${s}(?!${WORD})`, "giu"));
 }
 
+/** The address as it is or percent-encoded, in whole or in part. Letters and digits are never encoded. */
+function addressPattern(address: string): RegExp {
+  const source = Array.from(address, (char) => {
+    if (char === "@") return AT;
+    if (/[A-Za-z0-9]/.test(char)) return char;
+    const encoded = Array.from(Buffer.from(char), (b) => `%(?:25){0,3}${b.toString(16).padStart(2, "0")}`).join("");
+    return `(?:${escapeRegExp(char)}|${encoded})`;
+  });
+  return new RegExp(source.join(""), "giu");
+}
+
 /**
  * Every case-insensitive occurrence of a participant's display name (and its parts) as PERSON,
  * and of its address as EMAIL.
@@ -34,7 +46,7 @@ export function headerDetections(addresses: readonly Address[], text: string): D
   for (const a of addresses) {
     for (const re of a.name ? namePatterns(a.name) : []) out.push(...occurrences(text, re, "PERSON"));
     const address = a.email.trim();
-    if (address) out.push(...occurrences(text, new RegExp(escapeRegExp(address), "giu"), "EMAIL"));
+    if (address) out.push(...occurrences(text, addressPattern(address), "EMAIL"));
   }
   return out;
 }

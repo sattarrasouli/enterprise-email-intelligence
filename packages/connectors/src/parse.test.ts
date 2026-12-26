@@ -89,7 +89,7 @@ describe("parseGmailMessage", () => {
     expect(email.text).toContain("Ciao Giulia");
     expect(email.text).not.toMatch(/<|color|secret|pixel|Titolo/);
     expect(email.text).toMatch(/Nome\n+Anna Verdi\n+\+39 333 123 4567/);
-    expect(email.text).toContain("il mio profilo [https://x.example/cv]");
+    expect(email.text).toContain("il mio profilo [https://x.example]");
     expect(email.text.match(/anna@example\.net/g)).toHaveLength(1);
     expect(email.text).toContain("parola ".repeat(30).trim());
   });
@@ -117,7 +117,7 @@ describe("parseGmailMessage", () => {
 
   it("keeps an HTML body next to a plain text footer, in document order", async () => {
     const email = await mixed(part("mix", "text/html", HTML), footer);
-    expect(email.text).toMatch(/^Offerta\n+profilo \[https:\/\/x\.example\/cv\]\n+Lista di discussione$/);
+    expect(email.text).toMatch(/^Offerta\n+profilo \[https:\/\/x\.example\]\n+Lista di discussione$/);
     expect(email.text).not.toMatch(/<|color|secret|pixel/);
   });
 
@@ -132,7 +132,7 @@ describe("parseGmailMessage", () => {
       ],
       footer,
     );
-    expect(email.text.replace(/\n+/g, "\n")).toBe("Offerta\nprofilo [https://x.example/cv]\nLista di discussione");
+    expect(email.text.replace(/\n+/g, "\n")).toBe("Offerta\nprofilo [https://x.example]\nLista di discussione");
   });
 
   it.each(["text/html", "multipart/related"])(
@@ -174,22 +174,28 @@ describe("parseGmailMessage", () => {
   const PIXEL = '<a href="https://t.example/x?u=1"><img src="p.png"></a>';
 
   it.each([
-    [`${PIXEL}Marco Rossi ha scritto`, "[https://t.example/x]Marco Rossi ha scritto"],
-    [`${PIXEL}<span>marco.rossi@example.com</span> ok`, "[https://t.example/x]marco.rossi@example.com ok"],
-    ['<a href="https://x.example/a?u=1">Apri</a>Marco Rossi', "Apri [https://x.example/a]Marco Rossi"],
-    ['<a href="https://t.example/x"><img src="p.png"></a>Marco Rossi', "[https://t.example/x]Marco Rossi"],
-    ['<a href="https://x.example/a?n=Marco Rossi&t=+39 333 1234567">profilo</a>', "profilo [https://x.example/a]"],
+    [`${PIXEL}Marco Rossi ha scritto`, "[https://t.example]Marco Rossi ha scritto"],
+    [`${PIXEL}<span>marco.rossi@example.com</span> ok`, "[https://t.example]marco.rossi@example.com ok"],
+    ['<a href="https://x.example/a?u=1">Apri</a>Marco Rossi', "Apri [https://x.example]Marco Rossi"],
+    ['<a href="https://t.example/x"><img src="p.png"></a>Marco Rossi', "[https://t.example]Marco Rossi"],
+    ['<a href="https://x.example/a?n=Marco Rossi&t=+39 333 1234567">profilo</a>', "profilo [https://x.example]"],
     ['<a href="https://x.example/a?u=1">https://x.example/a?u=1</a>Marco Rossi', "[https://x.example/a]Marco Rossi"],
     [
       '<a href="https://t.example/c?u=1">www.x.example/a?u=2</a>Marco Rossi',
-      "[www.x.example/a] [https://t.example/c]Marco Rossi",
+      "[www.x.example/a] [https://t.example]Marco Rossi",
     ],
-    [`Marco Rossi${PIXEL}`, "Marco Rossi [https://t.example/x]"],
+    [`Marco Rossi${PIXEL}`, "Marco Rossi [https://t.example]"],
     ['Marco Rossi<a href="https://x.example/a?u=1">https://x.example/a?u=1</a> ok', "Marco Rossi [https://x.example/a] ok"],
-    ['Marco Rossi<a href="https://x.example/a#f">Apri</a>', "Marco Rossi Apri [https://x.example/a]"],
+    ['Marco Rossi<a href="https://x.example/a#f">Apri</a>', "Marco Rossi Apri [https://x.example]"],
     ['Scrivi a <a href="mailto:anna@x.example?subject=Ciao Marco">Anna</a>Rossi', "Scrivi a Anna [anna@x.example]Rossi"],
     ['<a href="mailto:anna@x.example?subject=a">anna@x.example</a>Marco', "[anna@x.example]Marco"],
     ['<a href="tel:+39 333 1234567?x=segreto">Chiama</a>Marco', "Chiama [+39 333 1234567]Marco"],
+    ['<a href="mailto:anna%2Bnews%40x.example?subject=a">Scrivi</a>', "Scrivi [anna+news@x.example]"],
+    ['<a href="mailto:anna%40x.example%zz">Scrivi</a>', "Scrivi [anna@x.example%zz]"],
+    ['<a href="tel:%2B39%20333%201234567">Chiama</a>', "Chiama [+39 333 1234567]"],
+    ['<a href="HTTPS://anna@X.example:8443/a/b">Apri</a>', "Apri [https://x.example:8443]"],
+    ['<a href="//x.example/a">Apri</a>', "Apri [https://x.example]"],
+    ['<a href="https://">Apri</a>, <a href="/a/anna">qui</a>, <a href="skype:anna.verdi">chat</a>', "Apri, qui, chat"],
     ['<a href="#top">Su</a> e <a>niente</a>', "Su e niente"],
   ])("keeps the text around a link: %s", async (source, expected) => {
     expect(await html(source)).toBe(expected);

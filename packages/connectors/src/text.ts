@@ -11,6 +11,15 @@ const OPENER_BY_QUOTE: Record<string, string> = { "'": "'", "’": "‘" };
 
 export const stripNul = (s: string): string => s.replaceAll("\u0000", "");
 
+/**
+ * Removes NUL and characters that show nothing but split a word, which would hide it from the detectors.
+ * Joiners and direction marks matter in some scripts and in emoji, so they go only between ASCII characters.
+ */
+export const stripInvisible = (s: string): string =>
+  stripNul(s)
+    .replace(/[\u00AD\u200B\u2060\uFEFF]/gu, "")
+    .replace(/(?<=[!-~])[\u200C-\u200F\u202A-\u202E\u2066-\u2069]+(?=[!-~])/gu, "");
+
 export const startsWithUrl = (s: string): boolean => new RegExp(`^${URL_START}`, "iu").test(s);
 
 /** Where the URL at `start` ends: at whitespace, or at a bracket or quote that it did not open. */
@@ -66,7 +75,7 @@ function truncate(s: string): string {
   return s.slice(0, cut).trimEnd();
 }
 
-/** Removes NUL characters and URL queries/fragments, then applies the length limit. */
+/** Removes invisible characters and URL queries/fragments, then applies the length limit. */
 export function cleanText(s: string): string {
-  return truncate(stripUrlQueries(stripNul(s)));
+  return truncate(stripUrlQueries(stripInvisible(s)));
 }

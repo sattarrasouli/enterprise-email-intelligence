@@ -10,7 +10,7 @@ import {
 } from "mailparser";
 import { z } from "zod";
 import { ConnectorError } from "./errors.js";
-import { cleanText, startsWithUrl, stripNul, stripUrlQueries } from "./text.js";
+import { cleanText, startsWithUrl, stripInvisible, stripNul } from "./text.js";
 
 export const GmailMessageSchema = z.object({
   id: z.string(),
@@ -37,12 +37,30 @@ type DomNode = { type: string; data?: string; children?: DomNode[] };
 const domText = (node: DomNode): string =>
   node.type === "text" ? (node.data ?? "") : (node.children ?? []).map(domText).join("");
 
-/** The address, number or URL a link points to, without query or fragment. */
-const linkTarget = (href: string): string =>
-  href
-    .trim()
-    .replace(/^(?:mailto|tel):/i, "")
-    .split(/[?#]/)[0]!;
+function percentDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    // Not valid as a whole; decode what is plain ASCII.
+    return s.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  }
+}
+
+/**
+ * The address or number a link points to, or the scheme and host of a web page: paths often identify
+ * the recipient, in more forms than the detectors can know. Empty for every other link.
+ */
+function linkTarget(href: string): string {
+  const link = href.trim();
+  const contact = /^(?:mailto|tel):([^?#]*)/i.exec(link);
+  if (contact) return percentDecode(contact[1]!).trim();
+  try {
+    const { protocol, host } = new URL(link.startsWith("//") ? `https:${link}` : link);
+    return protocol === "http:" || protocol === "https:" ? `${protocol}//${host}` : "";
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Writes a link as `text [target]`, set apart from what precedes it and closed by a bracket, so
@@ -52,7 +70,8 @@ const formatLink: FormatCallback = (elem, walk, builder) => {
   const node = elem as DomNode & { attribs?: { href?: string } };
   const target = linkTarget(node.attribs?.href ?? "");
   const shown = domText(node).trim();
-  const visible = shown !== "" && (startsWithUrl(shown) || linkTarget(shown) === target);
+  const sameTarget = shown !== "" && (linkTarget(shown) || shown) === target;
+  const visible = sameTarget || startsWithUrl(shown);
   if (!target && !visible) return walk(elem.children, builder);
 
   // Whitespace only: separates from preceding text without doubling spaces.
@@ -60,8 +79,7 @@ const formatLink: FormatCallback = (elem, walk, builder) => {
   if (visible) builder.addInline("[", { noWordTransform: true });
   walk(elem.children, builder);
   if (visible) builder.addInline("]", { noWordTransform: true });
-  const repeated = visible && stripUrlQueries(shown) === target;
-  if (target && !repeated) builder.addInline(` [${target}]`, { noWordTransform: true });
+  if (target && !sameTarget) builder.addInline(` [${target}]`, { noWordTransform: true });
 };
 
 /** No wrapping or upper-casing, and one line per table cell, so names and numbers stay intact. */
@@ -166,14 +184,14 @@ const flatten = (entries: readonly EmailAddress[]): EmailAddress[] =>
 function addresses(header: AddressObject | AddressObject[] | undefined): Address[] {
   const entries = flatten([header ?? []].flat().flatMap((h) => h.value));
   return entries.flatMap((entry) => {
-    const name = stripNul(entry.name).trim();
-    const email = stripNul(entry.address ?? "").trim();
+    const name = stripInvisible(entry.name).trim();
+    const email = stripInvisible(entry.address ?? "").trim();
     if (!name && !email) return [];
     return [{ ...(name ? { name } : {}), email: email || UNKNOWN_EMAIL }];
   });
 }
 
-const oneLine = (s: string): string => stripNul(s).replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim();
+const oneLine = (s: string): string => stripInvisible(s).replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim();
 
 function attachmentLine({ filename, contentType }: AttachmentMeta): string {
   // `_` is a word character to name matching, which would hide "Marco_Rossi" from it.

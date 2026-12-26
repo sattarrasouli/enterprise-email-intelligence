@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { EntityType } from "@eei/core";
 import { createPatternDetector, detectDirectPatterns } from "./patterns.js";
@@ -13,6 +14,45 @@ async function spans(text: string, type: EntityType): Promise<string[]> {
 describe("pattern detector", () => {
   it("detects EMAIL", async () => {
     expect(await spans("mail marco.rossi@example.it now", "EMAIL")).toEqual(["marco.rossi@example.it"]);
+  });
+  it("detects EMAIL with a percent-encoded @", async () => {
+    expect(await spans("a marco.rossi%40example.it, b marco%2540example.it.", "EMAIL")).toEqual([
+      "marco.rossi%40example.it",
+      "marco%2540example.it",
+    ]);
+  });
+  it("detects a URL that holds an address, plain or encoded, as one URL", async () => {
+    const address = "marco.rossi@example.it";
+    const base64 = Buffer.from(`{"e":"${address}","n":"?>~"}`).toString("base64");
+    const urls = [
+      `https://n.example/u/${address}/stop`,
+      "https://n.example/u/marco.rossi%40example.it",
+      "https://n.example/u/marco.rossi%2540example.it/%zz%",
+      `https://n.example/u/${encodeURIComponent(base64)}`,
+      `https://n.example/u/${Buffer.from(address).toString("hex").toUpperCase()}/stop`,
+      `www.n.example/${Buffer.from(encodeURIComponent(address)).toString("base64url")}`,
+    ];
+    for (const url of urls) expect(await spans(`see ${url}, ok`, "URL")).toEqual([url]);
+  });
+  it("detects encoded addresses outside URLs", async () => {
+    const base64 = Buffer.from("marco.rossi@example.it").toString("base64url");
+    expect(await spans(`ref ${base64}.`, "EMAIL")).toEqual([base64]);
+  });
+  it("leaves long slugs, UUIDs, hashes and random IDs alone", async () => {
+    const paths = [
+      "how-to-choose-the-right-insurance-for-your-small-business-in-2026",
+      "Come_Scegliere_La_Migliore_Assicurazione_Per_La_Tua_Azienda",
+      "caff%C3%A8-e-citt%C3%A0-100%25-italiano",
+      "InternationalizationAndLocalizationQuarterlyAtlas",
+    ];
+    for (let i = 0; i < 3000; i++) {
+      const hash = createHash("sha256").update(String(i));
+      const hex = hash.copy().digest("hex");
+      paths.push(hex.slice(0, 40), hash.digest("base64url"));
+      paths.push(hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/, "$1-$2-$3-$4-$5"));
+    }
+    const t = paths.map((path) => `https://acme.example/docs/${path}/view www.acme.example/${path}`).join("\n");
+    expect((await spans(t, "URL")).concat(await spans(t, "EMAIL"))).toEqual([]);
   });
   it("detects PHONE", async () => {
     expect(await spans("call +39 347 123 4567", "PHONE")).toEqual(["+39 347 123 4567"]);
@@ -60,14 +100,32 @@ describe("pattern detector", () => {
     expect(() => createPatternDetector({ defaultPhoneCountry: "ZZ" })).toThrow();
     expect(() => detectDirectPatterns("x", "ZZ")).toThrow();
   });
-  it("scales linearly on a long no-@ run", () => {
+  it.each([
+    ["no @", "a"],
+    ["encoded @", "%40"],
+    ["encoded @ with domains", "a%40a."],
+    ["re-encoded percent signs", "%25"],
+    ["percent signs", "%"],
+    ["dots after an encoded @", "a.", "a%40"],
+    ["bounce addresses", "a=a."],
+    ["dots after =", "a.", "a="],
+    ["entities", "&#64;"],
+    ["base64", "QGEu"],
+    ["base64 in a URL", "QGEu", "https://x.example/"],
+    ["percent signs in a URL", "%25", "https://x.example/"],
+    ["= in a URL", "a=", "https://x.example/"],
+    ["dots after = in a URL", "a.", "https://x.example/a="],
+    ["punctuation in a URL", ")", "https://x.example/", "x"],
+    ["www", "www."],
+  ])("scales linearly on a long run: %s", (_name, unit, before = "", after = "") => {
     const time = (t: string) => {
       const start = performance.now();
       detectDirectPatterns(t, "IT");
       return performance.now() - start;
     };
-    const small = "a".repeat(5_000);
-    const large = "a".repeat(20_000);
+    const run = (length: number) => before + unit.repeat(length / unit.length) + after;
+    const small = run(5_000);
+    const large = run(20_000);
     time(large); // warm-up
     let fastestSmall = Infinity;
     let fastestLarge = Infinity;

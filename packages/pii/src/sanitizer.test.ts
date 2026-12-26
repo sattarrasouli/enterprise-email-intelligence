@@ -248,6 +248,23 @@ describe("sanitizer", () => {
     expect(r.email.text).toBe("Annual report from [PERSON_3], Al and [EMAIL_1]");
   });
 
+  it("matches a participant's address in percent-encoded form", async () => {
+    const e = email({
+      from: { email: "o'brien+news@x.example" },
+      text: "a O%27Brien%2Bnews%40x.example b o'brien%2bnews%2540x%2Eexample c o'brien+news@x.example",
+    });
+    const r = await createSanitizer([none], OPTS).sanitize(e, new ThreadTokens());
+    expect(r.ok && r.email.text).toMatch(/^a \[EMAIL_\d\] b \[EMAIL_\d\] c \[EMAIL_1\]$/);
+  });
+
+  it("fires the tripwire on an encoded address no detector reported", async () => {
+    const base64 = Buffer.from("marco.rossi@example.it").toString("base64url");
+    for (const [text, detail] of [["a marco%40x.example", "EMAIL"], [`https://x.example/u/${base64}`, "EMAIL"]] as const) {
+      const r = await createSanitizer([none], OPTS).sanitize(email({ text }), new ThreadTokens());
+      expect(r).toEqual({ ok: false, reason: "tripwire", detail });
+    }
+  });
+
   it("matches a header name across a line break", async () => {
     const e = email({ from: { name: "Marco Rossi", email: "m@x.it" }, text: "Best,\nMarco\nRossi" });
     const r = await createSanitizer([none], OPTS).sanitize(e, new ThreadTokens());

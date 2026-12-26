@@ -45,6 +45,11 @@ describe("cleanText", () => {
     expect(cleanText("Ma\u0000rco")).toBe("Marco");
   });
 
+  it("removes invisible characters that split words, but not joiners that shape them", () => {
+    expect(cleanText("ma\u200brco\u2060@x\u00ad.exa\ufeffmple gi\u200c\u200dulia")).toBe("marco@x.example giulia");
+    expect(cleanText("👩\u200d💻 می\u200cخواهم")).toBe("👩\u200d💻 می\u200cخواهم");
+  });
+
   it("keeps text of exactly the limit", () => {
     const text = "a ".repeat(MAX_TEXT_CHARS / 2);
     expect(cleanText(text)).toBe(text);

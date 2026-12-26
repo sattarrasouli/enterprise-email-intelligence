@@ -3,14 +3,16 @@ import type { Detection, EntityType } from "@eei/core";
 import { electronicFormatIBAN, isValidIBAN } from "ibantools";
 import { findPhoneNumbersInText, getCountries, type CountryCode } from "libphonenumber-js";
 import type { Detector } from "../detector.js";
+import { EMAIL_SOURCE, encodedEmails, urlHoldsEmail } from "./encoded.js";
 import { luhnValid } from "./luhn.js";
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,63}/g;
+const EMAIL_RE = new RegExp(EMAIL_SOURCE, "g");
 const IBAN_RE = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b/gi;
 const CARD_RE = /\b\d(?:[ -]?\d){12,18}\b/g;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
 const IPV6_RE = /(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])/g;
-const URL_RE = /\bhttps?:\/\/[^\s<>"'[\]]+/gi;
+const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"'[\]]+/gi;
+const TRAILING_PUNCTUATION = new Set(".,;:!?)");
 /** Surname, name, birth date and place, check letter; a single space may separate the groups. */
 const CODICE_FISCALE_RE = /\b[A-Z]{3} ?[A-Z]{3} ?\d{2}[A-EHLMPR-T]\d{2} ?[A-Z]\d{3} ?[A-Z]\b/gi;
 const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
@@ -169,12 +171,15 @@ const PROFILE_SEGMENTS = new Set([
   "staff", "author", "authors", "in", "book", "booking", "bookings",
 ]);
 
-/** A URL is personal when it carries a query string, a `~user` or `@handle` segment, or a handle under a profile segment. */
+/**
+ * A URL is personal when it carries a query string, an address in any encoding, a `~user` or `@handle`
+ * segment, or a handle under a profile segment.
+ */
 function isPersonalUrl(url: string): boolean {
-  if (/\?[^\s#]/.test(url)) return true;
+  if (/\?[^\s#]/.test(url) || urlHoldsEmail(url)) return true;
   let segments: string[];
   try {
-    segments = new URL(url).pathname.split("/").filter((p) => p.length > 0);
+    segments = new URL(/^www\./i.test(url) ? `http://${url}` : url).pathname.split("/").filter((p) => p.length > 0);
   } catch {
     return false;
   }
@@ -186,8 +191,9 @@ function isPersonalUrl(url: string): boolean {
 function personalUrls(text: string): Detection[] {
   const out: Detection[] = [];
   for (const m of matches(URL_RE, text)) {
-    const trimmed = m.value.replace(/[.,;:!?)]+$/, "");
-    if (isPersonalUrl(trimmed)) out.push(hit(m.start, m.start + trimmed.length, "URL"));
+    let length = m.value.length;
+    while (TRAILING_PUNCTUATION.has(m.value[length - 1]!)) length--;
+    if (isPersonalUrl(m.value.slice(0, length))) out.push(hit(m.start, m.start + length, "URL"));
   }
   return out;
 }
@@ -201,6 +207,7 @@ export function detectDirectPatterns(text: string, defaultPhoneCountry: string):
   const country = assertCountry(defaultPhoneCountry);
   return [
     ...simple(text, EMAIL_RE, "EMAIL"),
+    ...encodedEmails(text).map(({ start, end }) => hit(start, end, "EMAIL")),
     ...phones(text, country),
     ...ibans(text),
     ...cards(text),
