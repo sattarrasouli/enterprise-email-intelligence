@@ -68,7 +68,7 @@ export const currentOrgPolicy = (name: string, column: AnyPgColumn) =>
   pgPolicy(name, { using: sql`${column} = ${currentOrgId}`, withCheck: sql`${column} = ${currentOrgId}` });
 
 /** For rows that belong to a mailbox: the policy of `mailboxes` decides which ones a person can see. */
-const mailboxPolicy = (name: string, t: { orgId: AnyPgColumn; mailboxId: AnyPgColumn }) => {
+export const mailboxPolicy = (name: string, t: { orgId: AnyPgColumn; mailboxId: AnyPgColumn }) => {
   const rule = sql`${t.orgId} = ${currentOrgId} and (${currentUserId} is null or ${t.mailboxId} in (select id from mailboxes))`;
   return pgPolicy(name, { using: rule, withCheck: rule });
 };

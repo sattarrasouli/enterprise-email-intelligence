@@ -47,8 +47,11 @@ before the consent page. That is expected for your own app: check that it shows 
 name you gave it, then choose **Continue**, or **Advanced** and **Go to (app name)
 (unsafe)**. Turn back if you did not start `mailbox:connect` yourself.
 
-The worker asks for one permission, `gmail.readonly`. It cannot send, change or
-delete mail.
+With `GMAIL_ACTIONS=off`, the default, the worker asks only for `gmail.readonly` and
+cannot change anything. With `GMAIL_ACTIONS=on` it asks for `gmail.modify`, to add labels,
+save drafts and put the morning digest into the inbox. Google's permission would also
+allow sending; the worker has no code that sends. After changing the setting, connect the
+mailbox again with `pnpm mailbox:connect`.
 
 ## 3. Settings
 

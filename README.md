@@ -6,16 +6,21 @@ The aim is to use capable cloud models on business email without sending names,
 phone numbers, IBANs or health details to them.
 
 It is built as a Forward Deployed Engineer portfolio project and for real use on
-a company mailbox. Phase 0 (foundation) and Phase 1 (the PII layer and its
-evaluation) are built. Phase 2 (Gmail ingest) runs from Gmail to Postgres in the
-automated tests, which use a stand-in for Gmail; it has **not been tried against
-real Google or with a real Ollama model yet**. Analysis, drafts and the web app are later phases; see the
-[Phase plan](#phase-plan).
+a company mailbox. What it does:
+
+- reads new Gmail mail, hides personal data on your own machine, and stores only the result;
+- sorts and summarizes each message with any model you choose, cloud or local;
+- labels mail in Gmail, drafts replies and puts a morning digest into the inbox. It never sends anything;
+- shows it all in a dashboard where people see only their own mail, and every look at a hidden value is recorded.
+
+**Status:** all parts are built and pass their automated tests, which use stand-ins
+for Google and for the models. It has **not been run against real Google, a real
+Ollama model or a real cloud model yet**, and there has been no company pilot.
+The [case study](docs/case-study.md) tells the story of the design.
 
 ## Architecture
 
 Target design (from the [design spec](docs/superpowers/specs/2026-12-25-email-intelligence-design.md), section 5).
-Steps 1 and 2 and the trust line exist so far.
 
 ```
  Gmail ──► 1 INGEST      fetch, parse MIME → RawEmail (memory only)
@@ -26,6 +31,10 @@ Steps 1 and 2 and the trust line exist so far.
  ═══════════ TRUST LINE: only SanitizedText crosses ═══════════
            3 UNDERSTAND  packages/llm, any model by config → structured insight
            4 ACT         labels, drafts (rehydrated for the mailbox owner), digest
+                                    │
+                        Postgres (row security per org and mailbox)
+                                    │
+                 apps/api (sign-in, sharing, reveal, audit) ◄── apps/web
 ```
 
 ## Packages
@@ -37,8 +46,10 @@ Steps 1 and 2 and the trust line exist so far.
 | `@eei/pii` | Pattern, NER and contextual detectors, span merge, thread tokens, generalizer, sanitizer, vault, rehydration |
 | `@eei/connectors` | Gmail client, Google sign-in, MIME parsing into an in-memory `RawEmail` |
 | `@eei/db` | Postgres schema, migrations, row-level security per org, sealed tokens |
-| `@eei/worker` (`apps/worker`) | The process that syncs, sanitizes and stores mail, and the mailbox commands |
-| `@eei/eval` | Synthetic EN/IT corpus with gold spans, scoring, the PII eval runner and CI gate |
+| `@eei/worker` (`apps/worker`) | Syncs, sanitizes, analyzes, labels, drafts, writes digests and deletes expired values; also the commands |
+| `@eei/api` (`apps/api`) | Fastify API: Google sign-in, sharing, reveal, settings, audit log, export and deletion |
+| `@eei/web` (`apps/web`) | Next.js dashboard |
+| `@eei/eval` | Synthetic EN/IT corpus with gold spans, scoring, the PII eval and CI gate, and the model comparison |
 
 ## How to run
 
@@ -69,7 +80,21 @@ LLM_SANITIZE=ollama:llama3.2:3b VAULT_MASTER_KEY=$(openssl rand -base64 32) \
 CI sets 120000 so a cold-cache model download fits in the probe). Reports are written to
 `packages/eval/reports/` and hold scores and run metadata only, never email text.
 
-### Gmail ingest
+### On a server
+
+`infra/` holds the containers for one company on one server. Follow the
+[deployment runbook](docs/runbook-deploy.md).
+
+### Compare models
+
+Runs 16 situations in English and Italian on each model and prints a table with
+accuracy, cost and time:
+
+```bash
+pnpm eval:insight --models deepseek:deepseek-flash,ollama:llama3.2:3b
+```
+
+### On your own machine
 
 Needs Postgres, Redis, Ollama and a Google OAuth client. The
 [Gmail runbook](docs/runbook-gmail.md) has the full setup. With `.env` filled in:
@@ -80,7 +105,15 @@ pnpm mailbox:connect   # sign in with Google in the browser
 pnpm worker            # sync and ingest until Ctrl-C
 pnpm mailbox:status    # message counts per mailbox, no addresses
 pnpm mailbox:retry     # process the needs_review messages again
+
+pnpm user:add you@company.com   # the first person for the dashboard
+pnpm api                        # in one terminal
+pnpm web                        # in another, then open http://localhost:3000
 ```
+
+`LLM_ANALYZE` turns on sorting and summaries, `LLM_DRAFT` replies, and
+`GMAIL_ACTIONS=on` everything that changes something in Gmail. Set the last one before
+connecting the mailbox, because Google has to be asked for more than reading.
 
 Mail is polled every 2 minutes. An optional Pub/Sub pull subscription makes syncs start sooner; see
 [Faster syncs with Pub/Sub](docs/runbook-gmail.md#faster-syncs-with-pubsub).
@@ -122,6 +155,15 @@ Do not expose Postgres or Redis publicly.
 - **Vault.** The per-thread real↔token map is sealed with AES-256-GCM under a
   per-org data key, which is wrapped by a master key from env. Rehydration
   restores exact tokens only, for drafts into the owner's own mailbox.
+- **Models cannot act.** They have no tools. Their answers must match a schema, and
+  anything in them that looks like a phone number or address is removed. Mail is
+  marked as data, so instructions inside it are not followed; if one were, it could
+  only spoil that message's summary or a draft that a person reads first. Bank,
+  card and ID numbers stay hidden in drafts.
+- **People see their own mail.** Postgres itself limits every query of the dashboard
+  to the mailboxes a person owns or was given, whatever their role. Admins get
+  numbers. A reveal is written to the audit log, which the app cannot change.
+- **Real values expire.** They are deleted 30 days after a conversation's last message.
 - **Raw mail stays in memory.** The worker fetches a message, sanitizes it and
   stores the result in one job. Redis holds IDs only, logs hold IDs, counts and
   codes, and a message that cannot be sanitized is stored as `needs_review`
@@ -153,11 +195,17 @@ or a failed startup probe (exit 2) still fails the build.
 
 ## Limitations
 
-- Gmail ingest has only run against a stand-in for Google, not a real mailbox, and
-  the worker has not run with a real Ollama model yet. No speed or latency has
-  been measured. A local model that is too slow for a message sends it to
-  `needs_review`, from where `pnpm mailbox:retry` takes it back; see `PII_DETECTOR_TIMEOUT_MS` in the
-  [runbook](docs/runbook-gmail.md#3-settings).
+- Nothing has run against real Google, a real Ollama model or a real cloud model yet.
+  No speed has been measured, and there are no numbers for sorting quality. A local
+  model that is too slow for a message sends it to `needs_review`, from where
+  `pnpm mailbox:retry` takes it back.
+- Mail that cannot be sanitized is never shown to any model, not even a local one.
+  Its owner reads it in Gmail. The spec allowed a local model here.
+- Categories are a fixed list; an organization cannot add its own.
+- One person belongs to one organization.
+- If the worker dies in the moment between putting a digest into Gmail and noting it,
+  the digest arrives twice.
+- There are no traces (OpenTelemetry, Langfuse). The log and the cost page stand in for them.
 - The numbers use patterns + NER only. The detectors were tuned while looking at
   seeds 1 to 4, so the held-out runs are the fairer estimate.
 - Some companies with name-like names are masked as people: 11 of 48 company mentions
@@ -180,9 +228,8 @@ or a failed startup probe (exit 2) still fails the build.
 - `generateSafe` brands only the prompt. Its `system` prompt is plain text and
   must stay constant text, never built from email content.
 
-## Phase plan
+## What is next
 
-Phases 0 to 7 (foundation, PII, Gmail ingest, understand, act, product, deploy,
-client pilot) and their done-when criteria are in section 7 of the
-[design spec](docs/superpowers/specs/2026-12-25-email-intelligence-design.md#7-build-phases).
-The implementation plan for this branch is in `docs/superpowers/plans/`.
+A run on a real mailbox, measured with the dashboard's **Quality check** page, then a
+company pilot. The [design spec](docs/superpowers/specs/2026-12-25-email-intelligence-design.md#7-build-phases)
+lists when each phase counts as done. Later: Outlook, webhooks, attachments.

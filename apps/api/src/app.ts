@@ -7,6 +7,7 @@ import { accountRoutes } from "./routes/account.js";
 import { mailboxRoutes } from "./routes/mailboxes.js";
 import { messageRoutes } from "./routes/messages.js";
 import { orgRoutes } from "./routes/org.js";
+import { pilotRoutes } from "./routes/pilot.js";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -46,6 +47,6 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
   });
 
   app.get("/api/health", async () => ({ ok: true }));
-  for (const routes of [authRoutes, accountRoutes, mailboxRoutes, messageRoutes, orgRoutes]) routes(app, deps);
+  for (const routes of [authRoutes, accountRoutes, mailboxRoutes, messageRoutes, orgRoutes, pilotRoutes]) routes(app, deps);
   return app;
 }

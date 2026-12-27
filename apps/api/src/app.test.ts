@@ -188,6 +188,23 @@ describe.skipIf(skipDbTests)("API", () => {
     expect(await bruno.consentTo("/mailboxes/connect", mail("ada"))).toBe(`${ORIGIN}/mailboxes?error=mailbox_taken`);
   });
 
+  it("measures quality from labels, showing admins only totals", async () => {
+    const { ada, id } = await adaWithMail();
+    const bruno = await signIn("bruno");
+    const label = { category: "sales", priority: 1, needsReply: true, missedDirect: 1, missedOther: 0, hiddenWrongly: 0 };
+    expect((await bruno.get("/pilot/next")).json()).toEqual({ message: null });
+    expect((await bruno.send("PUT", `/messages/${id}/label`, label)).statusCode).toBe(404);
+    expect((await bruno.get("/org/pilot")).json()).toMatchObject({ result: { messages: 0, category: null, precision: null } });
+
+    expect((await ada.get("/pilot/next")).json()).toMatchObject({ message: { id } });
+    expect((await ada.send("PUT", `/messages/${id}/label`, { ...label, hiddenWrongly: 2 })).statusCode).toBe(400);
+    expect((await ada.send("PUT", `/messages/${id}/label`, label)).statusCode).toBe(200);
+    expect((await ada.get("/pilot/next")).json()).toEqual({ message: null });
+    expect((await bruno.get("/org/pilot")).json()).toEqual({
+      result: { messages: 1, category: 0, priority: 1, needsReply: 1, directRecall: 0.5, otherRecall: null, precision: 1 },
+    });
+  });
+
   it("filters and pages messages", async () => {
     const { ada, id } = await adaWithMail();
     const count = async (query: string) => (await ada.get(`/messages?${query}`)).json<{ messages: unknown[] }>().messages.length;

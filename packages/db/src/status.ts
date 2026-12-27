@@ -20,11 +20,11 @@ import {
   type ReviewReason,
   users,
 } from "./schema.js";
-import { mailboxGrants, sessions } from "./schema-access.js";
+import { mailboxGrants, pilotLabels, sessions } from "./schema-access.js";
 
 // Everything here runs as the table owner, which row security does not restrict, and spans all orgs.
 
-const TABLES = [orgs, mailboxes, messages, pendingMessages, piiVault, auditLog, insights, modelRuns, messageActions, digests, users, sessions, mailboxGrants].map(getTableName);
+const TABLES = [orgs, mailboxes, messages, pendingMessages, piiVault, auditLog, insights, modelRuns, messageActions, digests, users, sessions, mailboxGrants, pilotLabels].map(getTableName);
 
 export type DatabaseCheck = "ok" | "not_migrated" | "not_owner";
 

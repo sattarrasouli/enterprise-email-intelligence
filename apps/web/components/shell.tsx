@@ -17,6 +17,7 @@ const PAGES = [
   { href: "/", name: "Inbox" },
   { href: "/digests", name: "Digests" },
   { href: "/mailboxes", name: "Mailboxes" },
+  { href: "/quality", name: "Quality check" },
   { href: "/account", name: "Your data" },
 ];
 const ADMIN_PAGES = [

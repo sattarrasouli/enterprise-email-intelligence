@@ -57,3 +57,4 @@ export { AUDIT_ACTIONS, type AuditAction, type AuditEntry, type AuditRow, listAu
 export * from "./dashboard.js";
 export { type Role, ROLES } from "./schema.js";
 export * from "./users.js";
+export * from "./pilot.js";
