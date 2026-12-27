@@ -55,6 +55,7 @@ export function createAuthClient(
           endpoints: {
             oauth2AuthBaseUrl: new URL("/o/oauth2/v2/auth", o.oauthRootUrl).href,
             oauth2TokenUrl: new URL("/token", o.oauthRootUrl).href,
+            oauth2RevokeUrl: new URL("/revoke", o.oauthRootUrl).href,
           },
         }
       : {}),

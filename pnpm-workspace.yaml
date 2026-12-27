@@ -6,3 +6,4 @@ allowBuilds:
   onnxruntime-node: true
   msgpackr-extract: false
   protobufjs: false
+  sharp: false

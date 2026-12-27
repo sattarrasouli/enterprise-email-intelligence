@@ -5,3 +5,6 @@ dist
 .cache/
 packages/eval/reports/
 .eslintcache
+.next/
+next-env.d.ts
+.playwright-mcp/

@@ -10,7 +10,7 @@ const RAW = Symbol("raw");
 // Resolves from both src/ and dist/.
 export const MIGRATIONS_FOLDER = fileURLToPath(new URL("../migrations", import.meta.url));
 
-const orgIdSchema = z.uuid();
+const uuidSchema = z.uuid();
 
 /** A connection pool. Outside this package data is reachable only through `withOrg` and the repositories. */
 export type Db = {
@@ -61,14 +61,28 @@ async function connect(url: string): Promise<pg.Client> {
  * Runs `fn` in one transaction that can only see and write rows of `orgId`.
  * Database failures reject with `DbError`; any other error thrown by `fn` passes through unchanged.
  */
-export async function withOrg<T>(db: Db, orgId: string, fn: (tx: OrgTx) => Promise<T>): Promise<T> {
-  const id = orgIdSchema.parse(orgId);
+export function withOrg<T>(db: Db, orgId: string, fn: (tx: OrgTx) => Promise<T>): Promise<T> {
+  return withScope(db, orgId, null, fn);
+}
+
+/** Like `withOrg`, but of mail and everything made from it only what this person may see. */
+export function withUser<T>(db: Db, who: { orgId: string; userId: string }, fn: (tx: OrgTx) => Promise<T>): Promise<T> {
+  return withScope(db, who.orgId, uuidSchema.parse(who.userId), fn);
+}
+
+async function withScope<T>(
+  db: Db,
+  orgId: string,
+  userId: string | null,
+  fn: (tx: OrgTx) => Promise<T>,
+): Promise<T> {
+  const id = uuidSchema.parse(orgId);
   let thrown: { error: unknown } | undefined;
   try {
     return await rawDb(db).transaction(async (tx) => {
-      // Both settings are transaction-local, so the pooled connection is clean afterwards.
+      // All settings are transaction-local, so the pooled connection is clean afterwards.
       await tx.execute(sql`set local role eei_app`);
-      await tx.execute(sql`select set_config('app.org_id', ${id}, true)`);
+      await tx.execute(sql`select set_config('app.org_id', ${id}, true), set_config('app.user_id', ${userId ?? ""}, true)`);
       try {
         return await fn(tx);
       } catch (error) {

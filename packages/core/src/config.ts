@@ -33,7 +33,8 @@ const list = (lower: boolean) =>
       .filter((x) => x.length > 0),
   );
 
-const masterKey = z.string().transform((s, ctx) => {
+/** base64 of exactly 32 bytes. */
+export const MasterKeySchema = z.string().transform((s, ctx) => {
   const buf = Buffer.from(s, "base64");
   if (buf.length !== 32 || buf.toString("base64") !== s.trim()) {
     ctx.addIssue({ code: "custom", message: "invalid" });
@@ -64,7 +65,7 @@ const EnvSchema = z.object({
   COMPAT_PROVIDERS: jsonText.pipe(z.array(CompatProviderSchema)).default([]),
   LLM_PRICES: jsonText.pipe(PricesSchema).default({}),
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
-  VAULT_MASTER_KEY: masterKey,
+  VAULT_MASTER_KEY: MasterKeySchema,
   PII_LEVEL: z.enum(["standard", "strict"]).default("standard"),
   PII_DETECTOR_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
   PII_DEFAULT_PHONE_COUNTRY: z.string().min(1).default("IT"),

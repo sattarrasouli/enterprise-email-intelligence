@@ -2,12 +2,13 @@ import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/.turbo/**", "**/node_modules/**"] },
+  { ignores: ["**/dist/**", "**/.turbo/**", "**/node_modules/**", "**/.next/**", "**/next-env.d.ts"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
     // Only the PII package (and tests) may mint SanitizedText.
     rules: {
+      "@typescript-eslint/no-unused-vars": ["error", { varsIgnorePattern: "^_" }],
       "no-restricted-imports": [
         "error",
         {

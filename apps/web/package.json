@@ -1,0 +1,26 @@
+{
+  "name": "@eei/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "next build && cp -r .next/static .next/standalone/apps/web/.next/static",
+    "start": "HOSTNAME=${WEB_HOST:-127.0.0.1} PORT=${WEB_PORT:-3000} node .next/standalone/apps/web/server.js",
+    "dev": "next dev --hostname 127.0.0.1 --port 3000",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@eei/core": "workspace:*",
+    "@fontsource-variable/public-sans": "^5.2.7",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0"
+  }
+}

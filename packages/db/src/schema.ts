@@ -48,18 +48,38 @@ export type ReviewReason = (typeof REVIEW_REASONS)[number];
 /** The org set by `withOrg`; null outside it, so no row matches and no insert passes. */
 export const currentOrgId = sql`nullif(current_setting('app.org_id', true), '')::uuid`;
 
-const inList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(", "));
+/** The person set by `withUser`; null for the worker and for admin tasks, which see the whole org. */
+export const currentUserId = sql`nullif(current_setting('app.user_id', true), '')::uuid`;
 
-const id = () => uuid("id").primaryKey().defaultRandom();
+export const inList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(", "));
+
+export const id = () => uuid("id").primaryKey().defaultRandom();
 /** Filled from the current org, so repositories never pass it. */
-const orgId = () =>
+export const orgId = () =>
   uuid("org_id")
     .notNull()
     .default(currentOrgId)
     .references(() => orgs.id);
-const timestamptz = (name: string) => timestamp(name, { withTimezone: true });
-const createdAt = () => timestamptz("created_at").notNull().defaultNow();
+export const timestamptz = (name: string) => timestamp(name, { withTimezone: true });
+export const createdAt = () => timestamptz("created_at").notNull().defaultNow();
 const updatedAt = () => timestamptz("updated_at").notNull().defaultNow();
+
+export const currentOrgPolicy = (name: string, column: AnyPgColumn) =>
+  pgPolicy(name, { using: sql`${column} = ${currentOrgId}`, withCheck: sql`${column} = ${currentOrgId}` });
+
+/** For rows that belong to a mailbox: the policy of `mailboxes` decides which ones a person can see. */
+const mailboxPolicy = (name: string, t: { orgId: AnyPgColumn; mailboxId: AnyPgColumn }) => {
+  const rule = sql`${t.orgId} = ${currentOrgId} and (${currentUserId} is null or ${t.mailboxId} in (select id from mailboxes))`;
+  return pgPolicy(name, { using: rule, withCheck: rule });
+};
+
+/** People see their own mailbox and those shared with them. Admins are no exception. */
+const canSeeMailbox = (t: { id: AnyPgColumn; orgId: AnyPgColumn; ownerId: AnyPgColumn }) => sql`${t.orgId} = ${currentOrgId} and (
+  ${currentUserId} is null or ${t.ownerId} = ${currentUserId}
+  or exists (select 1 from mailbox_grants g where g.mailbox_id = ${t.id} and g.user_id = ${currentUserId}))`;
+
+export const ROLES = ["owner", "admin", "member"] as const;
+export type Role = (typeof ROLES)[number];
 
 export const orgs = pgTable(
   "orgs",
@@ -76,6 +96,26 @@ export const orgs = pgTable(
   ],
 );
 
+/** Somebody who may sign in. Rows are made by invitation; the first sign-in fills in `googleSub`. */
+export const users = pgTable(
+  "users",
+  {
+    id: id(),
+    orgId: orgId(),
+    /** Unique across orgs, so that a sign-in leads to exactly one of them. */
+    email: text("email").notNull().unique("users_email_unique"),
+    /** Google's lasting ID of the account. The address alone could pass to somebody else. */
+    googleSub: text("google_sub").unique("users_google_sub_unique"),
+    role: text("role", { enum: ROLES }).notNull().default("member"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("users_org_id_id_unique").on(t.orgId, t.id),
+    check("users_role_check", sql`${t.role} in (${inList(ROLES)})`),
+    currentOrgPolicy("users_current_org", t.orgId),
+  ],
+);
+
 export const mailboxes = pgTable(
   "mailboxes",
   {
@@ -83,6 +123,8 @@ export const mailboxes = pgTable(
     orgId: orgId(),
     provider: text("provider", { enum: ["gmail"] }).notNull().default("gmail"),
     email: text("email").notNull(),
+    /** Null until the person with this address signs in, for a mailbox connected on the command line. */
+    ownerId: uuid("owner_id"),
     sealedRefreshToken: text("sealed_refresh_token").notNull(),
     // bigint mode: history ids can exceed 2^53.
     historyId: bigint("history_id", { mode: "bigint" }).notNull(),
@@ -104,10 +146,12 @@ export const mailboxes = pgTable(
     unique("mailboxes_org_id_id_unique").on(t.orgId, t.id),
     check("mailboxes_provider_check", sql`${t.provider} = 'gmail'`),
     check("mailboxes_status_check", sql`${t.status} in (${inList(MAILBOX_STATUSES)})`),
-    pgPolicy("mailboxes_current_org", {
-      using: sql`${t.orgId} = ${currentOrgId}`,
-      withCheck: sql`${t.orgId} = ${currentOrgId}`,
+    foreignKey({
+      name: "mailboxes_owner_fk",
+      columns: [t.orgId, t.ownerId],
+      foreignColumns: [users.orgId, users.id],
     }),
+    pgPolicy("mailboxes_current_org", { using: canSeeMailbox(t), withCheck: canSeeMailbox(t) }),
   ],
 );
 
@@ -154,10 +198,7 @@ export const messages = pgTable(
       "messages_needs_review_has_no_content_check",
       sql`${t.status} <> 'needs_review' or num_nonnulls(${t.subject}, ${t.text}, ${t.from}, ${t.to}, ${t.cc}) = 0`,
     ),
-    pgPolicy("messages_current_org", {
-      using: sql`${t.orgId} = ${currentOrgId}`,
-      withCheck: sql`${t.orgId} = ${currentOrgId}`,
-    }),
+    mailboxPolicy("messages_current_org", t),
   ],
 );
 
@@ -177,10 +218,7 @@ export const pendingMessages = pgTable(
       columns: [t.orgId, t.mailboxId],
       foreignColumns: [mailboxes.orgId, mailboxes.id],
     }),
-    pgPolicy("pending_messages_current_org", {
-      using: sql`${t.orgId} = ${currentOrgId}`,
-      withCheck: sql`${t.orgId} = ${currentOrgId}`,
-    }),
+    mailboxPolicy("pending_messages_current_org", t),
   ],
 );
 
@@ -202,10 +240,7 @@ export const piiVault = pgTable(
       columns: [t.orgId, t.mailboxId],
       foreignColumns: [mailboxes.orgId, mailboxes.id],
     }),
-    pgPolicy("pii_vault_current_org", {
-      using: sql`${t.orgId} = ${currentOrgId}`,
-      withCheck: sql`${t.orgId} = ${currentOrgId}`,
-    }),
+    mailboxPolicy("pii_vault_current_org", t),
   ],
 );
 
@@ -216,18 +251,18 @@ export const auditLog = pgTable(
     orgId: orgId(),
     action: text("action").notNull(),
     subjectId: uuid("subject_id").notNull(),
+    /** Who did it; null for the command line. Not a foreign key: the record outlives the person's account. */
+    actorId: uuid("actor_id"),
     createdAt: createdAt(),
   },
   (t) => [
+    index("audit_log_created_index").on(t.orgId, t.createdAt),
     pgPolicy("audit_log_current_org", {
       using: sql`${t.orgId} = ${currentOrgId}`,
       withCheck: sql`${t.orgId} = ${currentOrgId}`,
     }),
   ],
 );
-
-const currentOrgPolicy = (name: string, column: AnyPgColumn) =>
-  pgPolicy(name, { using: sql`${column} = ${currentOrgId}`, withCheck: sql`${column} = ${currentOrgId}` });
 
 /** What a model said about one stored message. `needs_review`: no model gave a usable answer. */
 export const insights = pgTable(
@@ -265,7 +300,7 @@ export const insights = pgTable(
       "insights_ok_is_complete_check",
       sql`${t.status} <> 'ok' or num_nulls(${t.category}, ${t.priority}, ${t.summary}, ${t.actionItems}, ${t.deadlines}, ${t.needsReply}, ${t.confidence}) = 0`,
     ),
-    currentOrgPolicy("insights_current_org", t.orgId),
+    mailboxPolicy("insights_current_org", t),
   ],
 );
 
@@ -303,7 +338,7 @@ export const modelRuns = pgTable(
     }).onDelete("cascade"),
     check("model_runs_task_check", sql`${t.task} in (${inList(MODEL_TASKS)})`),
     check("model_runs_outcome_check", sql`${t.outcome} in (${inList(MODEL_OUTCOMES)})`),
-    currentOrgPolicy("model_runs_current_org", t.orgId),
+    mailboxPolicy("model_runs_current_org", t),
   ],
 );
 
@@ -332,7 +367,7 @@ export const messageActions = pgTable(
       foreignColumns: [mailboxes.orgId, mailboxes.id],
     }),
     check("message_actions_draft_status_check", sql`${t.draftStatus} in (${inList(DRAFT_STATUSES)})`),
-    currentOrgPolicy("message_actions_current_org", t.orgId),
+    mailboxPolicy("message_actions_current_org", t),
   ],
 );
 
@@ -369,6 +404,6 @@ export const digests = pgTable(
       columns: [t.orgId, t.mailboxId],
       foreignColumns: [mailboxes.orgId, mailboxes.id],
     }),
-    currentOrgPolicy("digests_current_org", t.orgId),
+    mailboxPolicy("digests_current_org", t),
   ],
 );

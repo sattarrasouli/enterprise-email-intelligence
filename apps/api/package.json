@@ -1,0 +1,26 @@
+{
+  "name": "@eei/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@eei/connectors": "workspace:*",
+    "@eei/core": "workspace:*",
+    "@eei/db": "workspace:*",
+    "@eei/pii": "workspace:*",
+    "@fastify/cookie": "^11.1.6",
+    "fastify": "^5.12.10",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5"
+  }
+}

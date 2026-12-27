@@ -1,4 +1,4 @@
-export { createDb, type Db, migrateDb, type OrgTx, withOrg } from "./client.js";
+export { createDb, type Db, migrateDb, type OrgTx, withOrg, withUser } from "./client.js";
 export { DbError } from "./errors.js";
 export {
   advanceCursor,
@@ -53,3 +53,7 @@ export {
   saveAction,
 } from "./actions.js";
 export type { DigestItem, DraftStatus } from "./schema.js";
+export { AUDIT_ACTIONS, type AuditAction, type AuditEntry, type AuditRow, listAudit, writeAudit } from "./audit.js";
+export * from "./dashboard.js";
+export { type Role, ROLES } from "./schema.js";
+export * from "./users.js";

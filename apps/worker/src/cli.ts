@@ -1,5 +1,6 @@
 import { createGmailClient, GMAIL_MODIFY_SCOPE, GMAIL_SCOPE, type GmailClient, runOAuthFlow } from "@eei/connectors";
 import {
+  addUser,
   createOrg,
   type Db,
   getDataKey,
@@ -13,6 +14,7 @@ import {
   retryUnanswered,
   upsertMailbox,
   withOrg,
+  writeAudit,
 } from "@eei/db";
 import { VaultError } from "@eei/pii";
 import { z } from "zod";
@@ -119,7 +121,7 @@ export interface CliIo {
 type Command = (config: WorkerConfig, io: CliIo, arg?: string) => Promise<void>;
 
 /** The names of the optional arguments, by command. */
-const ARGUMENTS: Record<string, string> = { "mailbox:retry": "mailbox ID" };
+const ARGUMENTS: Record<string, string> = { "mailbox:retry": "mailbox ID", "user:add": "email address" };
 
 const COMMANDS: Record<string, Command> = {
   async "db:migrate"(config, io) {
@@ -150,7 +152,26 @@ const COMMANDS: Record<string, Command> = {
     const count = await withDatabase(databaseUrl, (db) => retryReview(db, mailboxId));
     io.out(`Messages to process again: ${count}`);
   },
+
+  /** The first person for the dashboard. They invite the others there. */
+  async "user:add"({ databaseUrl, vault }, io, address) {
+    const email = EmailSchema.safeParse(address);
+    if (!email.success) throw new UserError("Give the Google address of the person: pnpm user:add <email address>");
+    await withDatabase(databaseUrl, (db) => addOwner(db, vault.masterKey, email.data));
+    io.out("Added an owner. They can sign in to the dashboard with this Google address.");
+  },
 };
+
+async function addOwner(db: Db, masterKey: Buffer, email: string): Promise<void> {
+  const existing = await findOrg(db);
+  if (existing) await checkMasterKey(db, existing, masterKey);
+  const orgId = existing ?? (await createOrg(db, ORG_NAME, masterKey)).orgId;
+  await withOrg(db, orgId, async (tx) => {
+    const added = await addUser(tx, { email, role: "owner" });
+    if (!added) throw new UserError("This address already belongs to somebody.");
+    await writeAudit(tx, { action: "user.invited", subjectId: added.userId, actorId: null });
+  });
+}
 
 /** Makes `needs_review` messages and insights of every org, or of one mailbox, open again; the next sync queues them. */
 async function retryReview(db: Db, mailboxId?: string): Promise<number> {

@@ -37,7 +37,7 @@ describe("runCli", () => {
     expect(await runCli(["mailbox:status", "extra"], {}, io)).toBe(2);
     expect(await runCli(["mailbox:retry", "one", "two"], {}, io)).toBe(2);
     expect(new Set(lines).size).toBe(1);
-    expect(lines.slice(0, 1)).toEqual(["usage: cli <db:migrate | mailbox:connect | mailbox:status | mailbox:retry [mailbox ID]>"]);
+    expect(lines.slice(0, 1)).toEqual(["usage: cli <db:migrate | mailbox:connect | mailbox:status | mailbox:retry [mailbox ID] | user:add [email address]>"]);
   });
 });
 
