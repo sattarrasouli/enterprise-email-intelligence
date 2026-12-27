@@ -18,9 +18,9 @@ const CODICE_FISCALE_RE = /\b[A-Z]{3} ?[A-Z]{3} ?\d{2}[A-EHLMPR-T]\d{2} ?[A-Z]\d
 const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
 /** Upper-case prefix, dash, 6+ digits: `ACC-36550882`, `CUST-0012345`. Five-digit ticket IDs stay out. */
 const PREFIXED_ID_RE = /\b[A-Z]{2,5}-\d{6,12}\b/g;
-/** A digit run (6+ digits, dashes allowed) right after an account keyword; order and invoice numbers stay out. */
+/** A digit run (6+ digits, with dashes or in groups of 3+ digits) right after an account keyword; order and invoice numbers stay out. */
 const KEYWORD_ACCOUNT_RE =
-  /\b(?:account|acct|customer|client|member|policy|conto|cliente|tessera|polizza)(?:\s+(?:number|no\.?|num\.?|nr\.?|n\.|id|numero))?\s*(?:is|è)?\s*[:#]?\s*(\d(?:-?\d){5,17})\b/dgi;
+  /\b(?:account|acct|customer|client|member|policy|medical\s+record|conto|cliente|tessera|polizza|cartella)(?:\s+(?:number|no\.?|num\.?|nr\.?|n\.|id|numero))?\s*(?:is|è)?\s*[:#]?\s*(\d{3,6}(?: \d{3,6}){1,3}|\d(?:-?\d){5,17})\b/dgi;
 const STREET_SUFFIX =
   "Street|St|Road|Rd|Lane|Ln|Avenue|Ave|Close|Way|Row|Hill|View|Drive|Dr|Court|Ct|Place|Pl|Boulevard|Blvd|" +
   "Crescent|Terrace|Square|Gardens|Grove|Mews|Parade|Walk|Rise|Green|Park|Highway|Hwy|Circle";

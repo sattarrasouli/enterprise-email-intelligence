@@ -2,6 +2,7 @@ import type { Detection } from "@eei/core";
 import type { Detector } from "../detector.js";
 import { alignTokens, type NerToken } from "./align.js";
 import { chunkText, fitChunkToTokens } from "./chunk.js";
+import { completeNames, relabelNames } from "./names.js";
 
 export const DEFAULT_NER_MODEL = "Xenova/distilbert-base-multilingual-cased-ner-hrl";
 
@@ -19,7 +20,7 @@ export type NerOptions = {
   countTokens?: (text: string) => Promise<number>;
 };
 
-type RawToken = { entity?: string | undefined; entity_group?: string | undefined; word: string; score: number };
+type RawToken = { index?: number | undefined; entity?: string | undefined; entity_group?: string | undefined; word: string; score: number };
 
 type Backend = {
   classify: (text: string) => Promise<NerToken[]>;
@@ -37,8 +38,14 @@ function makeTransformersBackend(model: string, cacheDir: string | undefined): B
     });
     return {
       classify: async (text: string): Promise<NerToken[]> => {
-        const out = (await pipe(text)) as RawToken[];
-        return out.map((t) => ({ entity: t.entity ?? t.entity_group ?? "", word: t.word, score: t.score }));
+        // Tokens outside any entity are needed too: alignTokens follows them through the text.
+        const out = (await pipe(text, { ignore_labels: [] })) as RawToken[];
+        return out.map((t) => ({
+          entity: t.entity ?? t.entity_group ?? "",
+          word: t.word,
+          score: t.score,
+          ...(t.index === undefined ? {} : { index: t.index }),
+        }));
       },
       count: (text: string): number => pipe.tokenizer.encode(text).length,
     };
@@ -91,7 +98,7 @@ export function createNerDetector(opts: NerOptions = {}): Detector {
           }
         }
       }
-      return out;
+      return completeNames(text, await relabelNames(text, out, classify, signal));
     },
   };
 }

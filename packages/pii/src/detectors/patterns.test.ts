@@ -70,6 +70,15 @@ describe("pattern detector", () => {
     expect(await spans("lock the account ACC-36550882 now", "ACCOUNT")).toEqual(["ACC-36550882"]);
     expect(await spans("Riferimento: CUST-0012345.", "ACCOUNT")).toEqual(["CUST-0012345"]);
   });
+  it("detects account numbers written in groups after an account keyword", async () => {
+    expect(await spans("My account number is member no. 6478 4128 and", "ACCOUNT")).toEqual(["6478 4128"]);
+    expect(await spans("l'account conto n. 0487 2777 1234.", "ACCOUNT")).toEqual(["0487 2777 1234"]);
+    expect(await spans("customer 12 34 56, account 24 7 support", "ACCOUNT")).toEqual([]);
+  });
+  it("detects medical record numbers", async () => {
+    expect(await spans("Paziente di 71 anni, cartella n. 948187.", "ACCOUNT")).toEqual(["948187"]);
+    expect(await spans("medical record number 0149718", "ACCOUNT")).toEqual(["0149718"]);
+  });
   it("detects bare account numbers after an account keyword", async () => {
     expect(await spans("My account number is 12345678.", "ACCOUNT")).toEqual(["12345678"]);
     expect(await spans("customer no. 0044-1923-77 please", "ACCOUNT")).toEqual(["0044-1923-77"]);
