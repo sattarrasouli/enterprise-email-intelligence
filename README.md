@@ -129,45 +129,27 @@ Do not expose Postgres or Redis publicly.
 
 ## Measured results
 
-Run on 2026-12-25 at commit `e64f7c792ee78d11d322f41f49921f1aacb64994`, detectors
+Run on 2026-12-28 at commit `fae347f1633c17b2beb7bc49bfc47d10e5eef500`, detectors
 patterns + NER, direct identifiers only. Targets: direct recall ≥ 0.99, precision
 ≥ 0.85, no detector errors, tripwires ≤ 1% per language. Values are truncated to
-three decimals.
+three decimals. No run had a detector error, a failed-closed email or a tripwire.
 
-**CI gate** (`pnpm eval:pii:ci`: seed 1, 40 emails per language). Exit 1. In CI
-this is report-only for now: a missed gate shows as a warning, while a crash or a
-failed startup probe (exit 2) still fails the build.
+| Run | Emails per language | en recall | en precision | it recall | it precision | Gate |
+|---|---|---|---|---|---|---|
+| CI gate (`pnpm eval:pii:ci`, seed 1) | 40 | 1.000 (n=121) | 0.950 | 1.000 (n=122) | 0.922 | pass |
+| Held-out, seed 7 | 200 | 0.993 (n=616) | 0.949 | 0.993 (n=619) | 0.928 | pass |
+| Held-out, seed 11 | 200 | 0.993 (n=617) | 0.944 | 0.998 (n=619) | 0.939 | pass |
 
-```
-en  direct  1.000 (n=121)
-en  precision 0.950  failedClosed 0
-en  failures  detector_failed 0  detector_timeout 0  invalid_input 0  tripwire 0/40
-it  direct  0.983 (n=122)
-it  precision 0.948  failedClosed 0
-it  failures  detector_failed 0  detector_timeout 0  invalid_input 0  tripwire 0/40
-FAIL gate missed: it.direct 0.984 < 0.99
-```
+Before the fixes, seed 7 scored 0.982 (en) and 0.978 (it). The fixes were developed on
+seeds 2 to 4. All seeds draw on the same templates and name lists, so the held-out
+runs show new combinations, not new kinds of mail.
 
-**Held-out** (seed 7, 200 emails per language, same detectors). Exit 1:
+What is still missed on seed 7: account numbers without an account keyword (order
+references, "record 086886", "file number 54268256"), which stay out on purpose because
+order and invoice numbers are useful downstream, and 4 of 791 names.
 
-```
-en  direct  0.982 (n=616)
-en  precision 0.956  failedClosed 0
-en  failures  detector_failed 0  detector_timeout 0  invalid_input 0  tripwire 0/200
-it  direct  0.978 (n=619)
-it  precision 0.961  failedClosed 0
-it  failures  detector_failed 0  detector_timeout 0  invalid_input 0  tripwire 0/200
-FAIL gate missed: en.direct 0.982 < 0.99; it.direct 0.979 < 0.99
-```
-
-(The `FAIL` line rounds and the table truncates, so 0.9836 shows as 0.983 in
-the table and 0.984 on the `FAIL` line.)
-
-On the held-out run, the misses are ACCOUNT (en 17/22, it 18/24 caught) and
-PERSON (en 389/395, it 389/396). The ACCOUNT misses are bare digit runs with no
-account keyword next to them, which the latest corpus added on purpose. PERSON
-misses alone are enough to keep recall below 0.99, so the gate is currently red
-in both runs; the detectors have not been tuned to this corpus yet.
+In CI the gate is report-only for now: a missed gate shows as a warning, while a crash
+or a failed startup probe (exit 2) still fails the build.
 
 ## Limitations
 
@@ -176,10 +158,10 @@ in both runs; the detectors have not been tuned to this corpus yet.
   been measured. A local model that is too slow for a message sends it to
   `needs_review`, from where `pnpm mailbox:retry` takes it back; see `PII_DETECTOR_TIMEOUT_MS` in the
   [runbook](docs/runbook-gmail.md#3-settings).
-- The CI numbers use patterns + NER only. The detectors were tuned while
-  looking at seed 1, so the seed 7 held-out run is the fairer estimate.
-- Without the local LLM stage, PERSON recall is about 0.98 per language (held-out
-  run above). That is below the 0.99 direct target on its own.
+- The numbers use patterns + NER only. The detectors were tuned while looking at
+  seeds 1 to 4, so the held-out runs are the fairer estimate.
+- Some companies with name-like names are masked as people: 11 of 48 company mentions
+  in a 200-email sample, against 3 before. The token can be turned back with the vault.
 - Quasi-identifier and special-category recall have **not** been measured yet:
   the local LLM stage needs Ollama, which was not available here.
 - `DATE_OF_BIRTH` is tokenized as a direct identifier. That is stricter than the
