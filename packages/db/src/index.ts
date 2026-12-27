@@ -23,7 +23,7 @@ export {
 export { addPending, listPending, removePending } from "./pending.js";
 export type { ReviewReason } from "./schema.js";
 export { checkDatabase, type DatabaseCheck, type MailboxOverview, mailboxStatus } from "./status.js";
-export { createOrg, getDataKey, listOrgIds, loadTokens, lockThread, saveTokens } from "./vault.js";
+export { createOrg, expireTokens, getDataKey, listOrgIds, loadTokens, loadTokensOfMessage, lockThread, rotateMasterKey, saveTokens } from "./vault.js";
 export {
   countFailedRuns,
   getReceivedEmail,

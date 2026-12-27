@@ -142,6 +142,10 @@ export async function createIngestFixture() {
     async setMailboxSettings(settings: object) {
       await admin.query("update mailboxes set settings = $2 where id = $1", [ref.mailboxId, JSON.stringify(settings)]);
     },
+    /** As if nothing had happened in any thread for this many days. */
+    async ageVault(days: number) {
+      await admin.query("update pii_vault set last_activity_at = now() - make_interval(days => $1)", [days]);
+    },
     /** Rows of this mailbox, read past row security. `sql` must not have a where clause. */
     async query(sql: string): Promise<Record<string, unknown>[]> {
       return (await admin.query(`${sql} where mailbox_id = $1`, [ref.mailboxId])).rows;

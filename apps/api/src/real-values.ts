@@ -1,10 +1,9 @@
 import type { SanitizedAddress, SanitizedText } from "@eei/core";
-import { loadTokens, type OrgTx } from "@eei/db";
-import { rehydrate, ThreadTokens } from "@eei/pii";
+import { loadTokensOfMessage, type OrgTx } from "@eei/db";
+import { rehydrate } from "@eei/pii";
 
 type MessageTexts = {
-  mailboxId: string;
-  threadId: string | null;
+  id: string;
   from: SanitizedAddress | null;
   subject: SanitizedText | null;
   text: SanitizedText | null;
@@ -15,8 +14,7 @@ type MessageTexts = {
 
 /** Must run under `withUser`: the vault then opens only for people who may see the mailbox. */
 export async function revealMessage(tx: OrgTx, message: MessageTexts, dataKey: Buffer) {
-  const { mailboxId, threadId } = message;
-  const tokens = threadId === null ? new ThreadTokens() : await loadTokens(tx, mailboxId, threadId, dataKey);
+  const tokens = await loadTokensOfMessage(tx, message.id, dataKey);
   const real = (text: string | null) => (text === null ? null : rehydrate(text, tokens));
   return {
     from: real(message.from?.display ?? null),

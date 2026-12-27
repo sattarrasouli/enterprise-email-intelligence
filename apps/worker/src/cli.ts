@@ -12,10 +12,12 @@ import {
   type OrgTx,
   retryReviewed,
   retryUnanswered,
+  rotateMasterKey,
   upsertMailbox,
   withOrg,
   writeAudit,
 } from "@eei/db";
+import { MasterKeySchema } from "@eei/core";
 import { VaultError } from "@eei/pii";
 import { z } from "zod";
 import { loadWorkerConfig, type WorkerConfig } from "./config.js";
@@ -118,7 +120,8 @@ export interface CliIo {
   err(line: string): void;
 }
 
-type Command = (config: WorkerConfig, io: CliIo, arg?: string) => Promise<void>;
+type Command = (config: WorkerConfig, io: CliIo, arg: string | undefined, env: Env) => Promise<void>;
+type Env = Record<string, string | undefined>;
 
 /** The names of the optional arguments, by command. */
 const ARGUMENTS: Record<string, string> = { "mailbox:retry": "mailbox ID", "user:add": "email address" };
@@ -151,6 +154,20 @@ const COMMANDS: Record<string, Command> = {
   async "mailbox:retry"({ databaseUrl }, io, mailboxId) {
     const count = await withDatabase(databaseUrl, (db) => retryReview(db, mailboxId));
     io.out(`Messages to process again: ${count}`);
+  },
+
+  /** Run with the worker and the API stopped: they hold the old key. */
+  async "vault:rotate"({ databaseUrl, vault }, io, _arg, env) {
+    const newKey = MasterKeySchema.safeParse(env.NEW_VAULT_MASTER_KEY ?? "");
+    if (!newKey.success) throw new UserError("NEW_VAULT_MASTER_KEY must be 32 random bytes in base64: openssl rand -base64 32");
+    if (newKey.data.equals(vault.masterKey)) throw new UserError("NEW_VAULT_MASTER_KEY is the present key.");
+    try {
+      await withDatabase(databaseUrl, (db) => rotateMasterKey(db, vault.masterKey, newKey.data));
+    } catch (error) {
+      if (error instanceof VaultError) throw new UserError("VAULT_MASTER_KEY is not the key this database was set up with.");
+      throw error;
+    }
+    io.out("The new key is in place. Set VAULT_MASTER_KEY to it before starting the worker and the API again.");
   },
 
   /** The first person for the dashboard. They invite the others there. */
@@ -208,7 +225,7 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
     return 2;
   }
   try {
-    await command(loadWorkerConfig(env), io, rest[0]);
+    await command(loadWorkerConfig(env), io, rest[0], env);
     return 0;
   } catch (error) {
     io.err(`error: ${describeError(error)}`);

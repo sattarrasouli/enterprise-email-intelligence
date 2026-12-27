@@ -14,6 +14,7 @@ import { startIngestWorker } from "./ingest-worker.js";
 import { createLogger, type Logger } from "./log.js";
 import { createWatches, startPush } from "./push.js";
 import { createQueues, DEFAULT_PREFIX } from "./queues.js";
+import { startRetention } from "./retention.js";
 import { resolveModels, type StageModels, startStages } from "./stages.js";
 import { describeError, openDatabase, UserError } from "./startup.js";
 import { scheduleSyncs, startSyncWorker, type SyncWorker, watchSchedule } from "./sync-worker.js";
@@ -87,6 +88,8 @@ export async function startWorker(
     onStored: stages.onStored,
   });
 
+  const retention = startRetention(db, logger);
+
   const open = overrides.openSubscription ?? openSubscription;
   const { pubsub } = config;
   const push = pubsub && (await openPush(() => open(pubsub.subscription), db, sync, logger));
@@ -100,7 +103,7 @@ export async function startWorker(
         // First, so that no notification queues a sync from here on.
         async () => push?.stop(),
         // The first call ends the checks at once; the queue must stay open for one in progress.
-        () => Promise.all([schedule.stop(), watches?.stop(), sync.close(), ingest.close()]),
+        () => Promise.all([retention.stop(), schedule.stop(), watches?.stop(), sync.close(), ingest.close()]),
         // After the stages that queue work for it.
         () => stages.close(),
         () => queues.close(),

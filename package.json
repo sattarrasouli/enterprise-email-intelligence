@@ -21,6 +21,7 @@
     "user:add": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js user:add",
     "api": "turbo run build --filter=@eei/api --output-logs=errors-only && node --env-file-if-exists=.env apps/api/dist/main.js",
     "web": "turbo run build --filter=@eei/web --output-logs=errors-only && pnpm --filter @eei/web start",
+    "vault:rotate": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js vault:rotate",
     "eval:pii": "turbo run eval:pii --filter=@eei/eval --log-prefix=none",
     "eval:pii:ci": "turbo run eval:pii:ci --filter=@eei/eval --log-prefix=none",
     "eval:insight": "turbo run build --filter=@eei/eval --output-logs=errors-only && node --env-file-if-exists=.env packages/eval/dist/run-insight.js"

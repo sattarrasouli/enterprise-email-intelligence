@@ -1,7 +1,7 @@
 import type { EmailInsight, SanitizedAddress, SanitizedText } from "@eei/core";
 import { and, asc, count, desc, eq, isNull, lt, ne, sql } from "drizzle-orm";
 import type { OrgTx } from "./client.js";
-import { insights, messages, type ModelOutcome, modelRuns, type ModelTask } from "./schema.js";
+import { insights, messages, type ModelOutcome, modelRuns, type ModelTask, piiVault } from "./schema.js";
 
 /** Gmail's label for mail the owner wrote. It is read for context, never analyzed or answered. */
 export const SENT_LABEL = "SENT";
@@ -75,7 +75,10 @@ export async function getReceivedEmail(
   return row ? toStoredEmail(row) : null;
 }
 
-/** The last `limit` messages of the thread before this one, oldest first. */
+/**
+ * The last `limit` messages of the thread before this one, oldest first. Leaves out those whose tokens have
+ * expired: the same token may mean somebody else in them.
+ */
 export async function listEarlier(tx: OrgTx, mailboxId: string, email: StoredEmail, limit: number): Promise<StoredEmail[]> {
   const rows = await tx
     .select(emailColumns)
@@ -87,6 +90,8 @@ export async function listEarlier(tx: OrgTx, mailboxId: string, email: StoredEma
         eq(messages.status, "sanitized"),
         ne(messages.id, email.id),
         lt(messages.receivedAt, email.receivedAt),
+        sql`exists (select 1 from ${piiVault} where ${piiVault.mailboxId} = ${messages.mailboxId}
+          and ${piiVault.providerThreadId} = ${messages.providerThreadId} and ${piiVault.createdAt} <= ${messages.createdAt})`,
       ),
     )
     .orderBy(desc(messages.receivedAt), asc(messages.id))

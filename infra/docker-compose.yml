@@ -1,0 +1,94 @@
+name: email-intelligence
+
+x-app: &app
+  restart: unless-stopped
+  init: true
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "5" } }
+
+x-env: &env
+  env_file: .env
+  environment: &urls
+    DATABASE_URL: postgres://eei:${POSTGRES_PASSWORD:?set it in infra/.env}@postgres:5432/eei
+    REDIS_URL: redis://redis:6379
+    OLLAMA_BASE_URL: http://ollama:11434
+    # In the container it is always this directory, whatever .env says.
+    EEI_MODEL_CACHE: /models
+
+services:
+  # The only service with a port. Put your HTTPS proxy in front of it.
+  web:
+    <<: *app
+    image: eei-web
+    build: { context: .., dockerfile: infra/Dockerfile, target: web }
+    ports: ["${WEB_BIND:-127.0.0.1}:${WEB_PORT:-3000}:3000"]
+    depends_on: { api: { condition: service_healthy } }
+
+  api:
+    <<: [*app, *env]
+    image: eei-api
+    build: { context: .., dockerfile: infra/Dockerfile, target: api }
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: [*app, *env]
+    image: eei-worker
+    build: { context: .., dockerfile: infra/Dockerfile, target: worker }
+    volumes: ["models:/models"]
+    # Lets running jobs finish.
+    stop_grace_period: 130s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      ollama-model: { condition: service_completed_successfully }
+
+  # Creates or updates the tables, then ends.
+  migrate:
+    <<: *env
+    image: eei-worker
+    build: { context: .., dockerfile: infra/Dockerfile, target: worker }
+    command: ["node", "dist/cli.js", "db:migrate"]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  postgres:
+    <<: *app
+    image: postgres:18
+    environment:
+      POSTGRES_USER: eei
+      POSTGRES_DB: eei
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in infra/.env}
+    # Since version 18 the image keeps its data one level higher than before.
+    volumes: ["postgres:/var/lib/postgresql"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "eei"], interval: 5s, timeout: 5s, retries: 12 }
+
+  # Holds only job IDs. Losing it loses no mail.
+  redis:
+    <<: *app
+    image: redis:8
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: ["redis:/data"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 12 }
+
+  ollama:
+    <<: *app
+    image: ollama/ollama:latest
+    volumes: ["ollama:/root/.ollama"]
+    healthcheck: { test: ["CMD", "ollama", "list"], interval: 5s, timeout: 5s, retries: 12 }
+
+  # Downloads the local model once, then ends.
+  ollama-model:
+    image: ollama/ollama:latest
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-llama3.2:3b}"]
+    environment: { OLLAMA_HOST: "http://ollama:11434" }
+    depends_on: { ollama: { condition: service_healthy } }
+
+volumes:
+  postgres:
+  redis:
+  ollama:
+  models:
