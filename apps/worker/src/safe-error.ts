@@ -1,9 +1,10 @@
 import { ConnectorError, type ConnectorErrorCode } from "@eei/connectors";
 import { DbError } from "@eei/db";
+import { StructuredOutputError } from "@eei/llm";
 import type { SanitizeResult } from "@eei/pii";
 
 type SanitizeReason = Extract<SanitizeResult, { ok: false }>["reason"];
-export type SafeErrorCode = ConnectorErrorCode | SanitizeReason | "db_error" | "internal";
+export type SafeErrorCode = ConnectorErrorCode | SanitizeReason | "db_error" | "llm_failed" | "llm_invalid_output" | "llm_refused" | "internal";
 
 // A record, so a code added to ConnectorError cannot be forgotten here.
 const CONNECTOR_CODES: Record<ConnectorErrorCode, true> = {
@@ -31,5 +32,6 @@ export class SafeError extends Error {
 export function toSafeError(e: unknown): SafeError {
   if (e instanceof SafeError) return e;
   if (e instanceof ConnectorError && Object.hasOwn(CONNECTOR_CODES, e.code)) return new SafeError(e.code);
+  if (e instanceof StructuredOutputError) return new SafeError("llm_invalid_output");
   return new SafeError(e instanceof DbError ? "db_error" : "internal");
 }

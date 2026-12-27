@@ -7,7 +7,7 @@ const base = { LLM_SANITIZE: "ollama:llama3.2:3b", VAULT_MASTER_KEY: key32 };
 describe("loadConfig", () => {
   it("parses a valid env and applies defaults", () => {
     const c = loadConfig(base);
-    expect(c.llm).toEqual({ sanitize: "ollama:llama3.2:3b" });
+    expect(c.llm).toEqual({ sanitize: "ollama:llama3.2:3b", prices: {}, timeoutMs: 120_000 });
     expect(c.ollama.baseURL).toBe("http://localhost:11434");
     expect(c.compat).toEqual([]);
     expect(c.vault.masterKey.length).toBe(32);

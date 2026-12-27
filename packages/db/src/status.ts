@@ -5,10 +5,13 @@ import { toDbError } from "./errors.js";
 import type { MailboxRef } from "./mailboxes.js";
 import {
   auditLog,
+  insights,
+  type InsightStatus,
   mailboxes,
   type MailboxStatus,
   messages,
   type MessageStatus,
+  modelRuns,
   orgs,
   pendingMessages,
   piiVault,
@@ -17,7 +20,7 @@ import {
 
 // Everything here runs as the table owner, which row security does not restrict, and spans all orgs.
 
-const TABLES = [orgs, mailboxes, messages, pendingMessages, piiVault, auditLog].map(getTableName);
+const TABLES = [orgs, mailboxes, messages, pendingMessages, piiVault, auditLog, insights, modelRuns].map(getTableName);
 
 export type DatabaseCheck = "ok" | "not_migrated" | "not_owner";
 
@@ -53,6 +56,7 @@ export type MailboxOverview = MailboxRef & {
   messages: { status: MessageStatus; reviewReason: ReviewReason | null; count: number }[];
   /** Messages found but not stored yet, including those Gmail keeps refusing. */
   pending: number;
+  analyzed: { status: InsightStatus; count: number }[];
 };
 
 /** IDs, states and counts of every mailbox; never an address or text. */
@@ -83,6 +87,11 @@ export async function mailboxStatus(db: Db): Promise<MailboxOverview[]> {
           .select({ mailboxId: pendingMessages.mailboxId, count: count() })
           .from(pendingMessages)
           .groupBy(pendingMessages.mailboxId);
+        const analyzed = await tx
+          .select({ mailboxId: insights.mailboxId, status: insights.status, count: count() })
+          .from(insights)
+          .groupBy(insights.mailboxId, insights.status)
+          .orderBy(insights.status);
 
         return boxes.map((box) => ({
           ...box,
@@ -90,6 +99,9 @@ export async function mailboxStatus(db: Db): Promise<MailboxOverview[]> {
             .filter((row) => row.mailboxId === box.mailboxId)
             .map(({ status, reviewReason, count }) => ({ status, reviewReason, count })),
           pending: pending.find((row) => row.mailboxId === box.mailboxId)?.count ?? 0,
+          analyzed: analyzed
+            .filter((row) => row.mailboxId === box.mailboxId)
+            .map(({ status, count }) => ({ status, count })),
         }));
       },
       // One snapshot, so a message moving from pending to stored is counted once.

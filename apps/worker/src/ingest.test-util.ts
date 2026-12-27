@@ -139,6 +139,10 @@ export async function createIngestFixture() {
       );
       return rows;
     },
+    /** Rows of this mailbox, read past row security. `sql` must not have a where clause. */
+    async query(sql: string): Promise<Record<string, unknown>[]> {
+      return (await admin.query(`${sql} where mailbox_id = $1`, [ref.mailboxId])).rows;
+    },
     /** Every row of every table exactly as stored, read past row security. */
     async dumpAllTables(): Promise<Record<string, unknown[]>> {
       const { rows: tables } = await admin.query<{ schemaname: string; tablename: string }>(

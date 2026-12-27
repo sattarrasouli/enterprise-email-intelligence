@@ -14,6 +14,7 @@ import { startIngestWorker } from "./ingest-worker.js";
 import { createLogger, type Logger } from "./log.js";
 import { createWatches, startPush } from "./push.js";
 import { createQueues, DEFAULT_PREFIX } from "./queues.js";
+import { resolveModels, type StageModels, startStages } from "./stages.js";
 import { describeError, openDatabase, UserError } from "./startup.js";
 import { scheduleSyncs, startSyncWorker, type SyncWorker, watchSchedule } from "./sync-worker.js";
 import { withTimeout } from "./timeout.js";
@@ -24,6 +25,8 @@ const STOP_TIMEOUT_MS = 120_000;
 
 export interface WorkerOverrides {
   detectors?: Detector[];
+  /** Replaces the configured models. */
+  models?: StageModels;
   clientFor?(refreshToken: string): GmailClient;
   /** Keeps the queues of parallel tests apart. */
   prefix?: string;
@@ -46,6 +49,7 @@ export async function startWorker(
   // Before any connection: raw mail must never reach a cloud model.
   const registry = createRegistry(config);
   registry.assertSanitizeIsLocal();
+  const models = overrides.models ?? resolveModels(registry, config.llm);
   const detectors = overrides.detectors ?? createDetectors(config, registry);
   await probeDetectors(detectors, probeLimits(config));
 
@@ -60,6 +64,7 @@ export async function startWorker(
 
   const shared = { db, masterKey, clientFor, redisUrl, prefix, logger };
   const now = () => new Date();
+  const stages = startStages({ ...shared, config, models, queues });
   const watches = config.pubsub && createWatches({ ...shared, topic: config.pubsub.topic, now });
   const sync = startSyncWorker({
     ...shared,
@@ -67,13 +72,17 @@ export async function startWorker(
     enqueue: queues.enqueueIngest,
     backfillDays: config.backfillDays,
     now,
-    onSynced: watches?.ensure,
+    onSynced: (ref) => {
+      watches?.ensure(ref);
+      stages.onSynced(ref);
+    },
   });
   const schedule = watchSchedule(queues.sync, config.syncIntervalMs, logger);
   const ingest = startIngestWorker({
     ...shared,
     sanitizer: createSanitizer(detectors, config.pii),
     concurrency: config.ingestConcurrency,
+    onStored: stages.onStored,
   });
 
   const open = overrides.openSubscription ?? openSubscription;
@@ -90,6 +99,8 @@ export async function startWorker(
         async () => push?.stop(),
         // The first call ends the checks at once; the queue must stay open for one in progress.
         () => Promise.all([schedule.stop(), watches?.stop(), sync.close(), ingest.close()]),
+        // After the stages that queue work for it.
+        () => stages.close(),
         () => queues.close(),
         () => db.close(),
       ])),

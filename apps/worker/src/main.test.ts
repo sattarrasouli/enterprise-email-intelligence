@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { ConnectorError } from "@eei/connectors";
 import { type MailboxRef, retryReviewed, withOrg } from "@eei/db";
 import { skipDbTests } from "@eei/db/testing";
+import { fakeModel } from "@eei/llm/testing";
 import type { Detector } from "@eei/pii";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +48,7 @@ describe.skipIf(skip)("startWorker", () => {
     over: Partial<WorkerConfig> = {},
     detectors = [patterns],
     openSubscription?: WorkerOverrides["openSubscription"],
+    models?: WorkerOverrides["models"],
   ) => {
     const worker = await startWorker(
       { ...workerConfig({ databaseUrl: database.url, redisUrl, masterKey }), ...over },
@@ -56,6 +58,7 @@ describe.skipIf(skip)("startWorker", () => {
         prefix,
         logger: createLogger({ write: (line) => void logs.push(line) }),
         ...(openSubscription && { openSubscription }),
+        ...(models && { models }),
       },
     );
     running.push(worker);
@@ -109,6 +112,27 @@ describe.skipIf(skip)("startWorker", () => {
     // Stored through a job queued by a sync, and each tick leaves nothing behind.
     expect(await queues.sync.getCompletedCount()).toBe(0);
     expect(logs.join("")).not.toMatch(/Marco|1234 5678|acme\.example|@/);
+  });
+
+  it("analyzes stored mail, also mail from before the model was configured", async () => {
+    const owner = account("owner@acme.example");
+    const ref = await connect(owner);
+    owner.receive(gmailMessage("a1"));
+    const first = await start();
+    await expectStored(ref, ["a1"]);
+    await first.stop();
+
+    const model = fakeModel(() => ({
+      category: "billing", priority: 2, summary: "An invoice.", actionItems: [], deadlines: [], needsReply: true, confidence: 1,
+    }));
+    await start({}, [patterns], undefined, { analyze: model });
+    owner.receive(gmailMessage("a2"));
+    await eventually(async () => {
+      const { rows } = await database.admin.query("select status from insights where mailbox_id = $1", [ref.mailboxId]);
+      expect(rows).toEqual([{ status: "ok" }, { status: "ok" }]);
+    });
+    expect(model.prompts.join("")).not.toMatch(/Marco|1234 5678/);
+    expect(logs.join("")).not.toMatch(/An invoice/);
   });
 
   it("starts with a detector that is slow but within its limit", async () => {

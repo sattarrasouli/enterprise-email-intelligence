@@ -1,14 +1,20 @@
-import type { SanitizedAddress, SanitizedText } from "@eei/core";
+import { CATEGORIES, type EmailInsight, type Priority, type SanitizedAddress, type SanitizedText } from "@eei/core";
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
+  boolean,
   check,
+  doublePrecision,
   foreignKey,
+  index,
   integer,
   jsonb,
   pgPolicy,
   pgTable,
   primaryKey,
+  real,
+  smallint,
   text,
   timestamp,
   unique,
@@ -26,6 +32,12 @@ export const REVIEW_REASONS = [
   "parse_failed",
   "internal",
 ] as const;
+export const INSIGHT_STATUSES = ["ok", "needs_review"] as const;
+export const MODEL_TASKS = ["analyze", "draft", "digest"] as const;
+export const MODEL_OUTCOMES = ["ok", "invalid_output", "failed"] as const;
+export type InsightStatus = (typeof INSIGHT_STATUSES)[number];
+export type ModelTask = (typeof MODEL_TASKS)[number];
+export type ModelOutcome = (typeof MODEL_OUTCOMES)[number];
 export type MailboxStatus = (typeof MAILBOX_STATUSES)[number];
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 export type ReviewReason = (typeof REVIEW_REASONS)[number];
@@ -112,6 +124,10 @@ export const messages = pgTable(
   },
   (t) => [
     unique("messages_mailbox_id_provider_message_id_unique").on(t.mailboxId, t.providerMessageId),
+    // Target of the composite foreign keys below.
+    unique("messages_org_id_id_unique").on(t.orgId, t.id),
+    index("messages_thread_index").on(t.mailboxId, t.providerThreadId, t.receivedAt),
+    index("messages_received_index").on(t.mailboxId, t.receivedAt),
     // Foreign key checks bypass row security, so org_id is part of the key: a row can only
     // point at a mailbox of its own org.
     foreignKey({
@@ -198,5 +214,86 @@ export const auditLog = pgTable(
       using: sql`${t.orgId} = ${currentOrgId}`,
       withCheck: sql`${t.orgId} = ${currentOrgId}`,
     }),
+  ],
+);
+
+const currentOrgPolicy = (name: string, column: AnyPgColumn) =>
+  pgPolicy(name, { using: sql`${column} = ${currentOrgId}`, withCheck: sql`${column} = ${currentOrgId}` });
+
+/** What a model said about one stored message. `needs_review`: no model gave a usable answer. */
+export const insights = pgTable(
+  "insights",
+  {
+    messageId: uuid("message_id").primaryKey(),
+    orgId: orgId(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    status: text("status", { enum: INSIGHT_STATUSES }).notNull(),
+    category: text("category", { enum: CATEGORIES }),
+    priority: smallint("priority").$type<Priority>(),
+    summary: text("summary").$type<SanitizedText>(),
+    actionItems: jsonb("action_items").$type<SanitizedText[]>(),
+    deadlines: jsonb("deadlines").$type<EmailInsight["deadlines"]>(),
+    needsReply: boolean("needs_reply"),
+    confidence: real("confidence"),
+    model: text("model").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("insights_mailbox_index").on(t.mailboxId, t.createdAt),
+    foreignKey({
+      name: "insights_message_fk",
+      columns: [t.orgId, t.messageId],
+      foreignColumns: [messages.orgId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "insights_mailbox_fk",
+      columns: [t.orgId, t.mailboxId],
+      foreignColumns: [mailboxes.orgId, mailboxes.id],
+    }),
+    check("insights_status_check", sql`${t.status} in (${inList(INSIGHT_STATUSES)})`),
+    check("insights_priority_check", sql`${t.priority} between 1 and 4`),
+    check(
+      "insights_ok_is_complete_check",
+      sql`${t.status} <> 'ok' or num_nulls(${t.category}, ${t.priority}, ${t.summary}, ${t.actionItems}, ${t.deadlines}, ${t.needsReply}, ${t.confidence}) = 0`,
+    ),
+    currentOrgPolicy("insights_current_org", t.orgId),
+  ],
+);
+
+/** One row per task given to a model. Numbers and codes only, never prompts or answers. */
+export const modelRuns = pgTable(
+  "model_runs",
+  {
+    id: id(),
+    orgId: orgId(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    /** Null for a task about more than one message. */
+    messageId: uuid("message_id"),
+    task: text("task", { enum: MODEL_TASKS }).notNull(),
+    model: text("model").notNull(),
+    inputTokens: integer("input_tokens").notNull(),
+    outputTokens: integer("output_tokens").notNull(),
+    /** Null when no price is configured for the model. */
+    costUsd: doublePrecision("cost_usd"),
+    latencyMs: integer("latency_ms").notNull(),
+    outcome: text("outcome", { enum: MODEL_OUTCOMES }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("model_runs_message_index").on(t.messageId, t.task),
+    index("model_runs_created_index").on(t.orgId, t.createdAt),
+    foreignKey({
+      name: "model_runs_mailbox_fk",
+      columns: [t.orgId, t.mailboxId],
+      foreignColumns: [mailboxes.orgId, mailboxes.id],
+    }),
+    foreignKey({
+      name: "model_runs_message_fk",
+      columns: [t.orgId, t.messageId],
+      foreignColumns: [messages.orgId, messages.id],
+    }).onDelete("cascade"),
+    check("model_runs_task_check", sql`${t.task} in (${inList(MODEL_TASKS)})`),
+    check("model_runs_outcome_check", sql`${t.outcome} in (${inList(MODEL_OUTCOMES)})`),
+    currentOrgPolicy("model_runs_current_org", t.orgId),
   ],
 );

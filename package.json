@@ -19,7 +19,8 @@
     "mailbox:status": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js mailbox:status",
     "mailbox:retry": "pnpm build:worker && node --env-file-if-exists=.env apps/worker/dist/cli.js mailbox:retry",
     "eval:pii": "turbo run eval:pii --filter=@eei/eval --log-prefix=none",
-    "eval:pii:ci": "turbo run eval:pii:ci --filter=@eei/eval --log-prefix=none"
+    "eval:pii:ci": "turbo run eval:pii:ci --filter=@eei/eval --log-prefix=none",
+    "eval:insight": "turbo run build --filter=@eei/eval --output-logs=errors-only && node --env-file-if-exists=.env packages/eval/dist/run-insight.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

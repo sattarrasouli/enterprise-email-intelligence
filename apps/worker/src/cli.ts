@@ -8,7 +8,9 @@ import {
   type MailboxRef,
   mailboxStatus,
   migrateDb,
+  type OrgTx,
   retryReviewed,
+  retryUnanswered,
   upsertMailbox,
   withOrg,
 } from "@eei/db";
@@ -101,6 +103,7 @@ function formatStatus(mailbox: MailboxOverview): string[] {
       row(status, reviewReason ? `${count} (${reviewReason})` : count),
     ),
     row("pending", mailbox.pending),
+    ...mailbox.analyzed.map(({ status, count }) => row("analyzed", status === "ok" ? count : `${count} (${status})`)),
   ];
 }
 
@@ -144,16 +147,20 @@ const COMMANDS: Record<string, Command> = {
   },
 };
 
-/** Makes `needs_review` messages of every org, or of one mailbox, pending again; the next sync queues them. */
+/** Makes `needs_review` messages and insights of every org, or of one mailbox, open again; the next sync queues them. */
 async function retryReview(db: Db, mailboxId?: string): Promise<number> {
   if (mailboxId !== undefined) {
     const mailbox = (await mailboxStatus(db)).find((box) => box.mailboxId === mailboxId.toLowerCase());
     if (!mailbox) throw new UserError("There is no mailbox with this ID. Run: pnpm mailbox:status");
-    return withOrg(db, mailbox.orgId, (tx) => retryReviewed(tx, mailbox.mailboxId));
+    return withOrg(db, mailbox.orgId, (tx) => retryAll(tx, mailbox.mailboxId));
   }
   let count = 0;
-  for (const orgId of await listOrgIds(db)) count += await withOrg(db, orgId, (tx) => retryReviewed(tx));
+  for (const orgId of await listOrgIds(db)) count += await withOrg(db, orgId, (tx) => retryAll(tx));
   return count;
+}
+
+async function retryAll(tx: OrgTx, mailboxId?: string): Promise<number> {
+  return (await retryReviewed(tx, mailboxId)) + (await retryUnanswered(tx, mailboxId));
 }
 
 async function withDatabase<T>(url: string, fn: (db: Db) => Promise<T>): Promise<T> {

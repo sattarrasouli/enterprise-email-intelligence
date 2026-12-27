@@ -11,18 +11,25 @@ export type IngestJob = MailboxRef & { messageId: string };
 export const SyncJobSchema = z.object({ orgId: z.uuid(), mailboxId: z.uuid() }) satisfies z.ZodType<SyncJob>;
 export const IngestJobSchema = SyncJobSchema.extend({ messageId: z.string().min(1) }) satisfies z.ZodType<IngestJob>;
 
+/** A stored message for a later stage. */
+export type MessageJob = IngestJob;
+
 /** Must tolerate repeats: every sync queues all unfinished messages, also those whose job is still running. */
 export type EnqueueIngest = (jobs: IngestJob[]) => Promise<void>;
 
 export const INGEST_QUEUE = "ingest";
 export const SYNC_QUEUE = "sync";
+export const ANALYZE_QUEUE = "analyze";
 /** Starts every Redis key of the queues and workers. */
 export const DEFAULT_PREFIX = "eei";
 
 export interface Queues {
   sync: Queue<SyncJob>;
   ingest: Queue<IngestJob>;
+  analyze: Queue<MessageJob>;
   enqueueIngest: EnqueueIngest;
+  /** Tolerates repeats, as `enqueueIngest` does. */
+  enqueueAnalyze(jobs: MessageJob[]): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -32,30 +39,39 @@ export function createQueues(redisUrl: string, logger: Logger, prefix = DEFAULT_
   const removed = { removeOnComplete: true, removeOnFail: true };
 
   const sync = new Queue<SyncJob>(SYNC_QUEUE, { ...shared, defaultJobOptions: removed });
-  const ingest = new Queue<IngestJob>(INGEST_QUEUE, {
-    ...shared,
-    defaultJobOptions: { ...removed, attempts: 5, backoff: { type: "exponential", delay: 5000 } },
-  });
+  const messageQueue = (name: string, attempts: number) =>
+    new Queue<MessageJob>(name, {
+      ...shared,
+      defaultJobOptions: { ...removed, attempts, backoff: { type: "exponential", delay: 5000 } },
+    });
+  const ingest = messageQueue(INGEST_QUEUE, 5);
+  // Every sync queues what is still open, so few attempts are enough.
+  const analyze = messageQueue(ANALYZE_QUEUE, 2);
+  const all = [sync, ingest, analyze];
   // Without a listener a lost connection crashes the process. Queue calls still reject.
-  for (const queue of [sync, ingest]) {
+  for (const queue of all) {
     queue.on("error", (error) => logger.error({ job: queue.name, outcome: "queue_error", code: toSafeError(error).code }));
   }
 
   return {
     sync,
     ingest,
-    async enqueueIngest(jobs) {
-      await ingest.addBulk(
-        jobs.map(({ orgId, mailboxId, messageId }) => ({
-          name: INGEST_QUEUE,
-          data: { orgId, mailboxId, messageId },
-          // BullMQ ignores a job whose ID is taken, and rejects IDs that are integers or contain ":".
-          opts: { jobId: `${mailboxId}-${messageId}` },
-        })),
-      );
-    },
+    analyze,
+    enqueueIngest: addTo(ingest),
+    enqueueAnalyze: addTo(analyze),
     async close() {
-      await Promise.all([sync.close(), ingest.close()]);
+      await Promise.all(all.map((queue) => queue.close()));
     },
   };
 }
+
+const addTo = (queue: Queue<MessageJob>) => async (jobs: MessageJob[]) => {
+  await queue.addBulk(
+    jobs.map(({ orgId, mailboxId, messageId }) => ({
+      name: queue.name,
+      data: { orgId, mailboxId, messageId },
+      // BullMQ ignores a job whose ID is taken, and rejects IDs that are integers or contain ":".
+      opts: { jobId: `${mailboxId}-${messageId}` },
+    })),
+  );
+};

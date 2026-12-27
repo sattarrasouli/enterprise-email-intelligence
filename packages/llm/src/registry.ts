@@ -12,6 +12,8 @@ export interface ModelRegistry {
 }
 
 export function createRegistry(config: AppConfig): ModelRegistry {
+  // They would go to the console, past the worker's logger, once per request.
+  globalThis.AI_SDK_LOG_WARNINGS = false;
   // Read at registry creation, never at import time.
   const compatKeys = new Map(
     config.compat.map((c) => [c.name, c.apiKeyEnv ? process.env[c.apiKeyEnv] : undefined]),

@@ -11,6 +11,8 @@ export interface IngestWorkerOptions extends IngestDeps {
   prefix?: string;
   concurrency: number;
   logger: Logger;
+  /** Called for every message that was stored sanitized. Must not throw. */
+  onStored?: ((job: IngestJob) => void) | undefined;
 }
 
 const JOB = "ingest";
@@ -23,7 +25,7 @@ export interface IngestWorker {
 
 /** Runs ingest jobs until closed. Only IDs, outcomes and error codes reach Redis and the log. */
 export function startIngestWorker(options: IngestWorkerOptions): IngestWorker {
-  const { redisUrl, prefix = DEFAULT_PREFIX, concurrency, logger, ...deps } = options;
+  const { redisUrl, prefix = DEFAULT_PREFIX, concurrency, logger, onStored, ...deps } = options;
 
   const worker = new Worker<IngestJob, IngestOutcome>(
     INGEST_QUEUE,
@@ -34,6 +36,7 @@ export function startIngestWorker(options: IngestWorkerOptions): IngestWorker {
         const isLast = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
         const outcome = await ingestMessage(deps, data, { isLast });
         logger.info({ ...data, job: JOB, outcome, ms: Date.now() - startedAt });
+        if (outcome === "stored") onStored?.(data);
         return outcome;
       } catch (error) {
         throw toSafeError(error);

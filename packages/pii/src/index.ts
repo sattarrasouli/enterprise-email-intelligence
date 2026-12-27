@@ -20,3 +20,4 @@ export {
   wrapDataKey,
 } from "./vault.js";
 export { rehydrate } from "./rehydrate.js";
+export { checkGenerated } from "./generated.js";
