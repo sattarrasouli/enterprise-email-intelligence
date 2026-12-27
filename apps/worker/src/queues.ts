@@ -20,6 +20,7 @@ export type EnqueueIngest = (jobs: IngestJob[]) => Promise<void>;
 export const INGEST_QUEUE = "ingest";
 export const SYNC_QUEUE = "sync";
 export const ANALYZE_QUEUE = "analyze";
+export const ACT_QUEUE = "act";
 /** Starts every Redis key of the queues and workers. */
 export const DEFAULT_PREFIX = "eei";
 
@@ -27,9 +28,12 @@ export interface Queues {
   sync: Queue<SyncJob>;
   ingest: Queue<IngestJob>;
   analyze: Queue<MessageJob>;
+  act: Queue<MessageJob>;
   enqueueIngest: EnqueueIngest;
   /** Tolerates repeats, as `enqueueIngest` does. */
   enqueueAnalyze(jobs: MessageJob[]): Promise<void>;
+  /** Tolerates repeats, as `enqueueIngest` does. */
+  enqueueAct(jobs: MessageJob[]): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -47,7 +51,8 @@ export function createQueues(redisUrl: string, logger: Logger, prefix = DEFAULT_
   const ingest = messageQueue(INGEST_QUEUE, 5);
   // Every sync queues what is still open, so few attempts are enough.
   const analyze = messageQueue(ANALYZE_QUEUE, 2);
-  const all = [sync, ingest, analyze];
+  const act = messageQueue(ACT_QUEUE, 2);
+  const all = [sync, ingest, analyze, act];
   // Without a listener a lost connection crashes the process. Queue calls still reject.
   for (const queue of all) {
     queue.on("error", (error) => logger.error({ job: queue.name, outcome: "queue_error", code: toSafeError(error).code }));
@@ -57,8 +62,10 @@ export function createQueues(redisUrl: string, logger: Logger, prefix = DEFAULT_
     sync,
     ingest,
     analyze,
+    act,
     enqueueIngest: addTo(ingest),
     enqueueAnalyze: addTo(analyze),
+    enqueueAct: addTo(act),
     async close() {
       await Promise.all(all.map((queue) => queue.close()));
     },

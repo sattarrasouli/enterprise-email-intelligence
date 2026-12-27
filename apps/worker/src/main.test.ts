@@ -43,7 +43,7 @@ describe.skipIf(skip)("startWorker", () => {
     return created;
   };
   const connect = (a: FakeAccount): Promise<MailboxRef> =>
-    connectMailbox({ db: database.db, masterKey, clientFor, authorize: async () => ({ refreshToken: a.token }) });
+    connectMailbox({ db: database.db, masterKey, clientFor, canModify: true, authorize: async () => ({ refreshToken: a.token }) });
   const start = async (
     over: Partial<WorkerConfig> = {},
     detectors = [patterns],
@@ -133,6 +133,27 @@ describe.skipIf(skip)("startWorker", () => {
     });
     expect(model.prompts.join("")).not.toMatch(/Marco|1234 5678/);
     expect(logs.join("")).not.toMatch(/An invoice/);
+  });
+
+  it("labels new mail, drafts a reply and writes the digest", async () => {
+    const owner = account("owner@acme.example");
+    const ref = await connect(owner);
+    await database.admin.query("update mailboxes set settings = $1", [{ digestTime: "00:00" }]);
+    owner.receive(gmailMessage("a1", { at: new Date() }));
+    const analyze = fakeModel(() => ({
+      category: "billing", priority: 1, summary: "[PERSON_1] sent an invoice.", actionItems: [], deadlines: [], needsReply: true, confidence: 1,
+    }));
+    // Answers the reply and the digest alike.
+    const draft = fakeModel(() => ({ body: "Hello [PERSON_1]", overview: "One invoice." }));
+    await start({ gmailActions: true }, [patterns], undefined, { analyze, draft });
+    await eventually(() => {
+      expect(owner.labels.get("a1")).toEqual(["EEI/Billing", "EEI/Today", "EEI/Needs reply"]);
+      expect(owner.drafts).toHaveLength(1);
+    });
+    const digests = await database.admin.query("select items from digests where mailbox_id = $1", [ref.mailboxId]);
+    expect(digests.rows).toHaveLength(1);
+    expect([...analyze.prompts, ...draft.prompts].join("")).not.toMatch(/Marco|1234 5678/);
+    expect(logs.join("")).not.toMatch(/Marco|invoice/i);
   });
 
   it("starts with a detector that is slow but within its limit", async () => {

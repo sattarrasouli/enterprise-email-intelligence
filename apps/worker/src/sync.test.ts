@@ -91,7 +91,7 @@ describe.skipIf(skipDbTests)("syncMailbox", () => {
       yield* listed;
     });
     gmail.listHistory.mockResolvedValue({ addedIds: [], historyId: "600" });
-    clientFor.mockReturnValue(gmail);
+    clientFor.mockReturnValue(gmail as Partial<GmailClient> as GmailClient);
     enqueue.mockResolvedValue();
 
     ref = { orgId: (await createOrg(db, "Acme", masterKey)).orgId, mailboxId: "" };

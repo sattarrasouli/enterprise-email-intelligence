@@ -4,3 +4,4 @@ export * from "./email.js";
 export * from "./pii.js";
 export * from "./config.js";
 export * from "./insight.js";
+export * from "./settings.js";

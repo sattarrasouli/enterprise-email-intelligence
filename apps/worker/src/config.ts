@@ -9,6 +9,8 @@ export interface WorkerConfig extends AppConfig {
   backfillDays: number;
   syncIntervalMs: number;
   ingestConcurrency: number;
+  /** Label mail, draft replies and insert the digest. Mailboxes connected while this is off can only be read. */
+  gmailActions: boolean;
   /** Absent when mailboxes are only polled. */
   pubsub?: { topic: string; subscription: string };
 }
@@ -23,6 +25,7 @@ const WorkerEnvSchema = z.object({
   BACKFILL_DAYS: z.coerce.number().int().nonnegative().default(7),
   SYNC_INTERVAL_MS: positiveInt.default(120_000),
   INGEST_CONCURRENCY: positiveInt.default(2),
+  GMAIL_ACTIONS: z.enum(["on", "off"]).default("off"),
   PUBSUB_TOPIC: z.string().optional(),
   PUBSUB_SUBSCRIPTION: z.string().optional(),
 });
@@ -59,6 +62,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
     backfillDays: e.BACKFILL_DAYS,
     syncIntervalMs: e.SYNC_INTERVAL_MS,
     ingestConcurrency: e.INGEST_CONCURRENCY,
+    gmailActions: e.GMAIL_ACTIONS === "on",
     ...(e.PUBSUB_TOPIC &&
       e.PUBSUB_SUBSCRIPTION && { pubsub: { topic: e.PUBSUB_TOPIC, subscription: e.PUBSUB_SUBSCRIPTION } }),
   };

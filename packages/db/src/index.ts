@@ -3,6 +3,7 @@ export { DbError } from "./errors.js";
 export {
   advanceCursor,
   findMailboxByEmail,
+  getOrgSettings,
   getMailbox,
   listActiveMailboxes,
   type Mailbox,
@@ -37,3 +38,18 @@ export {
   type StoredEmail,
 } from "./insights.js";
 export type { InsightStatus, ModelOutcome, ModelTask } from "./schema.js";
+export {
+  type ActionInput,
+  type Digest,
+  type DigestSource,
+  getActionInput,
+  getLatestDigest,
+  hasOwnerReply,
+  insertDigest,
+  listForDigest,
+  listUnacted,
+  markDigestDelivered,
+  openDigest,
+  saveAction,
+} from "./actions.js";
+export type { DigestItem, DraftStatus } from "./schema.js";

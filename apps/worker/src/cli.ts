@@ -1,4 +1,4 @@
-import { createGmailClient, type GmailClient, runOAuthFlow } from "@eei/connectors";
+import { createGmailClient, GMAIL_MODIFY_SCOPE, GMAIL_SCOPE, type GmailClient, runOAuthFlow } from "@eei/connectors";
 import {
   createOrg,
   type Db,
@@ -29,6 +29,8 @@ export interface ConnectDeps {
   masterKey: Buffer;
   /** Asks the mailbox owner for access. */
   authorize(): Promise<{ refreshToken: string }>;
+  /** Whether `authorize` asks for more than reading. */
+  canModify?: boolean;
   clientFor(refreshToken: string): GmailClient;
 }
 
@@ -49,7 +51,7 @@ export async function connectMailbox(deps: ConnectDeps): Promise<MailboxRef> {
   const { mailboxId } = await withOrg(db, orgId, async (tx) =>
     upsertMailbox(
       tx,
-      { email: email.data, refreshToken, historyId: profile.historyId },
+      { email: email.data, refreshToken, historyId: profile.historyId, canModify: deps.canModify ?? false },
       await getDataKey(tx, masterKey),
     ),
   );
@@ -75,6 +77,7 @@ async function checkMasterKey(db: Db, orgId: string, masterKey: Buffer): Promise
 export async function authorizeInBrowser(
   google: WorkerConfig["google"],
   print: (line: string) => void,
+  canModify = false,
   timeoutMs = CONSENT_TIMEOUT_MS,
 ): Promise<{ refreshToken: string }> {
   const controller = new AbortController();
@@ -84,6 +87,7 @@ export async function authorizeInBrowser(
   try {
     return await runOAuthFlow({
       ...google,
+      scope: canModify ? GMAIL_MODIFY_SCOPE : GMAIL_SCOPE,
       signal: controller.signal,
       onUrl: (url) => print(`Open this page in a browser on this computer and allow access:\n\n${url}\n`),
     });
@@ -123,12 +127,13 @@ const COMMANDS: Record<string, Command> = {
     io.out("The database is up to date.");
   },
 
-  async "mailbox:connect"({ databaseUrl, vault, google }, io) {
+  async "mailbox:connect"({ databaseUrl, vault, google, gmailActions }, io) {
     await withDatabase(databaseUrl, async (db) => {
       const { mailboxId } = await connectMailbox({
         db,
         masterKey: vault.masterKey,
-        authorize: () => authorizeInBrowser(google, io.out),
+        authorize: () => authorizeInBrowser(google, io.out, gmailActions),
+        canModify: gmailActions,
         clientFor: (refreshToken) => createGmailClient({ ...google, refreshToken }),
       });
       io.out(`Connected mailbox ${mailboxId}.`);

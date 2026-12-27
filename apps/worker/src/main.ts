@@ -28,6 +28,8 @@ export interface WorkerOverrides {
   /** Replaces the configured models. */
   models?: StageModels;
   clientFor?(refreshToken: string): GmailClient;
+  /** The clock that digests and drafts go by. */
+  now?(): Date;
   /** Keeps the queues of parallel tests apart. */
   prefix?: string;
   logger?: Logger;
@@ -64,7 +66,7 @@ export async function startWorker(
 
   const shared = { db, masterKey, clientFor, redisUrl, prefix, logger };
   const now = () => new Date();
-  const stages = startStages({ ...shared, config, models, queues });
+  const stages = startStages({ ...shared, config, models, queues, now: overrides.now ?? now });
   const watches = config.pubsub && createWatches({ ...shared, topic: config.pubsub.topic, now });
   const sync = startSyncWorker({
     ...shared,

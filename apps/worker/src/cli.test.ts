@@ -55,7 +55,7 @@ describe("crashHandler", () => {
 describe("authorizeInBrowser", () => {
   it("gives up when the consent takes too long", async () => {
     const { lines, io } = capture();
-    await expect(authorizeInBrowser(google, io.out, 50)).rejects.toMatchObject({ code: "aborted" });
+    await expect(authorizeInBrowser(google, io.out, false, 50)).rejects.toMatchObject({ code: "aborted" });
     expect(lines.join("\n")).toContain("https://accounts.google.com/");
     expect(lines.join("\n")).not.toContain(google.clientSecret);
   });

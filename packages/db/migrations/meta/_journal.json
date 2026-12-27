@@ -36,6 +36,13 @@
       "when": 1798407441530,
       "tag": "0004_insights",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798408028269,
+      "tag": "0005_actions",
+      "breakpoints": true
     }
   ]
 }

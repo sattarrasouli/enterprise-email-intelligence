@@ -6,6 +6,9 @@ import { CodeChallengeMethod, OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 
 export const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+/** Also allows labels, drafts and inserting mail. Google has no scope for these that leaves out sending. */
+export const GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
+export type GmailScope = typeof GMAIL_SCOPE | typeof GMAIL_MODIFY_SCOPE;
 
 const REQUEST_TIMEOUT_MS = 30_000;
 /** The same for every outcome, and never built from the request. */
@@ -138,14 +141,14 @@ async function listen(server: Server): Promise<string> {
 
 async function connect(
   server: Server,
-  o: OAuthClientOptions & { onUrl(url: string): void; signal?: AbortSignal | undefined },
+  o: OAuthClientOptions & { scope?: GmailScope; onUrl(url: string): void; signal?: AbortSignal | undefined },
 ): Promise<{ refreshToken: string }> {
   const redirectUri = await listen(server);
   const auth = createAuthClient({ ...o, redirectUri });
   const { codeVerifier, codeChallenge } = await auth.generateCodeVerifierAsync();
   const state = randomBytes(32).toString("base64url");
   const url = auth.generateAuthUrl({
-    scope: GMAIL_SCOPE,
+    scope: o.scope ?? GMAIL_SCOPE,
     access_type: "offline",
     // Google returns a refresh token only on a fresh consent.
     prompt: "consent",
@@ -159,7 +162,7 @@ async function connect(
   });
   const tokens = await exchangeCode(auth, code, codeVerifier);
   // The user can untick the scope on Google's consent screen.
-  if (!tokens.scope?.split(" ").includes(GMAIL_SCOPE)) throw new OAuthError("scope_not_granted");
+  if (!tokens.scope?.split(" ").includes(o.scope ?? GMAIL_SCOPE)) throw new OAuthError("scope_not_granted");
   if (!tokens.refresh_token) throw new OAuthError("no_refresh_token");
   return { refreshToken: tokens.refresh_token };
 }
@@ -170,7 +173,7 @@ async function connect(
  * `OAuthError`, or with whatever `onUrl` throws.
  */
 export async function runOAuthFlow(
-  o: OAuthClientOptions & { onUrl(url: string): void; signal?: AbortSignal | undefined },
+  o: OAuthClientOptions & { scope?: GmailScope; onUrl(url: string): void; signal?: AbortSignal | undefined },
 ): Promise<{ refreshToken: string }> {
   if (o.signal?.aborted) throw new OAuthError("aborted");
   const server = createServer();

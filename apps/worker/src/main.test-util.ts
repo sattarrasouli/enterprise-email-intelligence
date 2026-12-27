@@ -28,6 +28,10 @@ export class FakeAccount {
   /** Runs after each read of the history, before the answer arrives; may wait. */
   afterHistory: () => void | Promise<void> = () => {};
 
+  readonly labels = new Map<string, string[]>();
+  readonly drafts: { threadId: string; raw: string }[] = [];
+  readonly inserted: string[] = [];
+
   constructor(email: string, token: string) {
     this.email = email;
     this.token = token;
@@ -71,6 +75,28 @@ export class FakeAccount {
         const message = inbox.find((m) => m.id === id);
         if (!message) throw new ConnectorError("not_found");
         return message;
+      },
+      ensureLabels: async (names) => {
+        check();
+        return [...names];
+      },
+      addLabels: async (id, labels) => {
+        check();
+        this.labels.set(id, [...labels]);
+      },
+      getReplyHeaders: async (id) => {
+        check();
+        return { from: "Marco <marco.rossi@example.com>", subject: "Invoice", messageId: `<${id}@x>`, isAutomatic: false };
+      },
+      createDraft: async (threadId, raw) => {
+        check();
+        this.drafts.push({ threadId, raw });
+        return { draftId: `d${this.drafts.length}` };
+      },
+      insertMessage: async (raw) => {
+        check();
+        this.inserted.push(raw);
+        return { messageId: `digest${this.inserted.length}` };
       },
       watch: async (topic) => {
         check();
@@ -117,6 +143,7 @@ export function workerConfig(o: { databaseUrl: string; redisUrl: string; masterK
     backfillDays: 7,
     syncIntervalMs: 200,
     ingestConcurrency: 1,
+    gmailActions: false,
   };
 }
 

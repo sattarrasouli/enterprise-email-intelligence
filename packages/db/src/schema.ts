@@ -5,6 +5,7 @@ import {
   bigint,
   boolean,
   check,
+  date,
   doublePrecision,
   foreignKey,
   index,
@@ -38,6 +39,8 @@ export const MODEL_OUTCOMES = ["ok", "invalid_output", "failed"] as const;
 export type InsightStatus = (typeof INSIGHT_STATUSES)[number];
 export type ModelTask = (typeof MODEL_TASKS)[number];
 export type ModelOutcome = (typeof MODEL_OUTCOMES)[number];
+export const DRAFT_STATUSES = ["none", "creating", "created", "given_up"] as const;
+export type DraftStatus = (typeof DRAFT_STATUSES)[number];
 export type MailboxStatus = (typeof MAILBOX_STATUSES)[number];
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 export type ReviewReason = (typeof REVIEW_REASONS)[number];
@@ -64,6 +67,8 @@ export const orgs = pgTable(
     id: id(),
     name: text("name").notNull(),
     wrappedDataKey: text("wrapped_data_key").notNull(),
+    /** Parsed with `OrgSettingsSchema`, which fills in what is missing. */
+    settings: jsonb("settings").notNull().default({}),
     createdAt: createdAt(),
   },
   (t) => [
@@ -84,6 +89,10 @@ export const mailboxes = pgTable(
     status: text("status", { enum: MAILBOX_STATUSES }).notNull().default("active"),
     /** Counts connects, so work started under an older token cannot change the state of a newer one. */
     connectionVersion: integer("connection_version").notNull().default(1),
+    /** The owner granted more than reading: labels, drafts and inserting the digest. */
+    canModify: boolean("can_modify").notNull().default(false),
+    /** Parsed with `MailboxSettingsSchema`, which fills in what is missing. */
+    settings: jsonb("settings").notNull().default({}),
     backfilledAt: timestamptz("backfilled_at"),
     lastSyncedAt: timestamptz("last_synced_at"),
     createdAt: createdAt(),
@@ -295,5 +304,71 @@ export const modelRuns = pgTable(
     check("model_runs_task_check", sql`${t.task} in (${inList(MODEL_TASKS)})`),
     check("model_runs_outcome_check", sql`${t.outcome} in (${inList(MODEL_OUTCOMES)})`),
     currentOrgPolicy("model_runs_current_org", t.orgId),
+  ],
+);
+
+/** What was done in Gmail about one message. A row with `finishedAt` means there is nothing left to do. */
+export const messageActions = pgTable(
+  "message_actions",
+  {
+    messageId: uuid("message_id").primaryKey(),
+    orgId: orgId(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    /** `creating` is saved before Gmail is asked, so that a crash cannot lead to a second draft. */
+    draftStatus: text("draft_status", { enum: DRAFT_STATUSES }).notNull().default("none"),
+    draftId: text("draft_id"),
+    finishedAt: timestamptz("finished_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "message_actions_message_fk",
+      columns: [t.orgId, t.messageId],
+      foreignColumns: [messages.orgId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "message_actions_mailbox_fk",
+      columns: [t.orgId, t.mailboxId],
+      foreignColumns: [mailboxes.orgId, mailboxes.id],
+    }),
+    check("message_actions_draft_status_check", sql`${t.draftStatus} in (${inList(DRAFT_STATUSES)})`),
+    currentOrgPolicy("message_actions_current_org", t.orgId),
+  ],
+);
+
+export type DigestItem = {
+  messageId: string;
+  priority: Priority;
+  category: string;
+  summary: SanitizedText;
+  needsReply: boolean;
+};
+
+/** One morning overview. Its texts use tokens of their own, because it covers many threads. */
+export const digests = pgTable(
+  "digests",
+  {
+    id: id(),
+    orgId: orgId(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    /** The owner's local date. */
+    day: date("day", { mode: "string" }).notNull(),
+    overview: text("overview").$type<SanitizedText>(),
+    items: jsonb("items").$type<DigestItem[]>().notNull(),
+    sealedTokens: text("sealed_tokens"),
+    /** The end of the time covered; the next digest starts here. */
+    coveredUntil: timestamptz("covered_until").notNull(),
+    /** Null while it is not in the owner's inbox. */
+    providerMessageId: text("provider_message_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("digests_mailbox_id_day_unique").on(t.mailboxId, t.day),
+    foreignKey({
+      name: "digests_mailbox_fk",
+      columns: [t.orgId, t.mailboxId],
+      foreignColumns: [mailboxes.orgId, mailboxes.id],
+    }),
+    currentOrgPolicy("digests_current_org", t.orgId),
   ],
 );

@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { type GmailClient, type GmailMessage, parseGmailMessage } from "@eei/connectors";
+import { type GmailClient, type GmailMessage, isOwnDigest, parseGmailMessage } from "@eei/connectors";
 import type { RawEmail } from "@eei/core";
 import {
   type Db,
@@ -56,7 +56,11 @@ export async function ingestMessage(
     if (!start) return "skipped";
 
     const message = await fetchMessage(deps, job, start.mailbox);
-    if (!message || message.labelIds.some((label) => SKIPPED_LABELS.has(label))) {
+    if (
+      !message ||
+      message.labelIds.some((label) => SKIPPED_LABELS.has(label)) ||
+      isOwnDigest(message.raw, start.dataKey, job.mailboxId)
+    ) {
       await withOrg(deps.db, job.orgId, (tx) => removePending(tx, job.mailboxId, job.messageId));
       return "skipped";
     }

@@ -5,10 +5,12 @@ import { toDbError } from "./errors.js";
 import type { MailboxRef } from "./mailboxes.js";
 import {
   auditLog,
+  digests,
   insights,
   type InsightStatus,
   mailboxes,
   type MailboxStatus,
+  messageActions,
   messages,
   type MessageStatus,
   modelRuns,
@@ -20,7 +22,7 @@ import {
 
 // Everything here runs as the table owner, which row security does not restrict, and spans all orgs.
 
-const TABLES = [orgs, mailboxes, messages, pendingMessages, piiVault, auditLog, insights, modelRuns].map(getTableName);
+const TABLES = [orgs, mailboxes, messages, pendingMessages, piiVault, auditLog, insights, modelRuns, messageActions, digests].map(getTableName);
 
 export type DatabaseCheck = "ok" | "not_migrated" | "not_owner";
 

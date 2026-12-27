@@ -51,6 +51,8 @@ describe.skipIf(skipDbTests)("mailboxes", () => {
       historyId: "100",
       status: "active",
       connectionVersion: 1,
+      canModify: false,
+      settings: { digest: true, digestTime: "07:30", timeZone: "Europe/Rome", language: "en" },
       createdAt: expect.any(Date),
       backfilledAt: null,
       lastSyncedAt: null,
