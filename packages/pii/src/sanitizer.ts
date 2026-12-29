@@ -11,6 +11,7 @@ import {
 import { markSanitized } from "@eei/core/internal";
 import { z } from "zod";
 import type { Detector } from "./detector.js";
+import { contextualChunks } from "./detectors/chunk.js";
 import { detectDirectPatterns } from "./detectors/patterns.js";
 import { generalize, type GeneralizeLevel } from "./generalize.js";
 import { headerDetections } from "./headers.js";
@@ -18,9 +19,12 @@ import { mergeDetections } from "./merge.js";
 import { ThreadTokens } from "./tokens.js";
 
 const SEPARATOR = "\n\n";
+/** setTimeout turns anything longer into 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const OptionsSchema = z.object({
   level: z.enum(["standard", "strict"]),
+  /** How long each detector may take per 6,000-character chunk of the text. */
   detectorTimeoutMs: z.number().int().positive(),
   defaultPhoneCountry: z.string(),
   orgDomains: z.array(z.string()),
@@ -112,12 +116,22 @@ function rewrite(
   return { text: text + rest, tripwireView: tripwireView + rest };
 }
 
+const LABEL = "[\\p{L}\\p{N}](?:[\\p{L}\\p{M}\\p{N}-]{0,61}[\\p{L}\\p{M}\\p{N}])?";
+/** At least two labels, the last one starting with a letter, so no IP address. Unicode names are allowed. */
+const HOSTNAME_RE = new RegExp(`^(?=.{1,253}$)(?:${LABEL}\\.)+(?=\\p{L})${LABEL}$`, "u");
+
+/** The domain is stored as it is, so anything else a malformed address has after its `@` is dropped. */
+function domainOf(address: string): string {
+  const at = address.lastIndexOf("@");
+  const domain = at < 0 ? "" : address.slice(at + 1).trim().toLowerCase();
+  return HOSTNAME_RE.test(domain) ? domain : "";
+}
+
 function sanitizeAddress(a: Address, tokens: ThreadTokens, orgDomains: readonly string[]): SanitizedAddress {
   const name = a.name?.trim();
   const personToken = name ? tokens.tokenFor("PERSON", name) : null;
   const emailToken = tokens.tokenFor("EMAIL", a.email);
-  const at = a.email.lastIndexOf("@");
-  const domain = at < 0 ? "" : a.email.slice(at + 1).trim().toLowerCase();
+  const domain = domainOf(a.email);
   return {
     display: markSanitized(personToken ? `${personToken} <${emailToken}>` : emailToken),
     domain,
@@ -159,7 +173,9 @@ export function createSanitizer(detectorList: Detector[], options: SanitizerOpti
       }
       const email = parsed.data;
       const combined = email.subject + SEPARATOR + email.text;
-      const outcomes = await Promise.all(detectors.map((d) => runDetector(d, combined, opts.detectorTimeoutMs)));
+      const chunks = Math.max(1, contextualChunks(combined).length);
+      const timeoutMs = Math.min(opts.detectorTimeoutMs * chunks, MAX_TIMER_MS);
+      const outcomes = await Promise.all(detectors.map((d) => runDetector(d, combined, timeoutMs)));
       const detectionLists: Detection[][] = [];
       let timedOut: string | undefined;
       for (const [i, outcome] of outcomes.entries()) {

@@ -4,6 +4,7 @@ import { endsInReview, type IngestDeps, ingestMessage, type IngestOutcome } from
 import type { Logger } from "./log.js";
 import { DEFAULT_PREFIX, INGEST_QUEUE, type IngestJob, IngestJobSchema } from "./queues.js";
 import { toSafeError } from "./safe-error.js";
+import { jobAttributes, traced } from "./tracing.js";
 
 export interface IngestWorkerOptions extends IngestDeps {
   redisUrl: string;
@@ -11,6 +12,8 @@ export interface IngestWorkerOptions extends IngestDeps {
   prefix?: string;
   concurrency: number;
   logger: Logger;
+  /** Called for every message that was stored sanitized. Must not throw. */
+  onStored?: ((job: IngestJob) => void) | undefined;
 }
 
 const JOB = "ingest";
@@ -23,7 +26,7 @@ export interface IngestWorker {
 
 /** Runs ingest jobs until closed. Only IDs, outcomes and error codes reach Redis and the log. */
 export function startIngestWorker(options: IngestWorkerOptions): IngestWorker {
-  const { redisUrl, prefix = DEFAULT_PREFIX, concurrency, logger, ...deps } = options;
+  const { redisUrl, prefix = DEFAULT_PREFIX, concurrency, logger, onStored, ...deps } = options;
 
   const worker = new Worker<IngestJob, IngestOutcome>(
     INGEST_QUEUE,
@@ -32,8 +35,13 @@ export function startIngestWorker(options: IngestWorkerOptions): IngestWorker {
       try {
         const data = IngestJobSchema.parse(job.data);
         const isLast = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
-        const outcome = await ingestMessage(deps, data, { isLast });
+        const outcome = await traced(JOB, jobAttributes(data), async (span) => {
+          const result = await ingestMessage(deps, data, { isLast });
+          span.setAttribute("eei.outcome", result);
+          return result;
+        });
         logger.info({ ...data, job: JOB, outcome, ms: Date.now() - startedAt });
+        if (outcome === "stored") onStored?.(data);
         return outcome;
       } catch (error) {
         throw toSafeError(error);

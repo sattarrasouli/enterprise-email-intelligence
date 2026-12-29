@@ -93,6 +93,26 @@ describe("sanitizer", () => {
     expect(r).not.toHaveProperty("email");
   });
 
+  it("gives a detector its time limit once per 6,000-character chunk", async () => {
+    const steady: Detector = {
+      name: "steady",
+      detect: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return [];
+      },
+    };
+    const s = createSanitizer([steady], { ...OPTS, detectorTimeoutMs: 100 });
+    const run = (length: number) => s.sanitize(email({ text: "word ".repeat(length / 5) }), new ThreadTokens());
+    expect(await run(5_000)).toMatchObject({ ok: false, reason: "detector_timeout" });
+    expect(await run(20_000)).toMatchObject({ ok: true });
+  });
+
+  it("does not turn a very long time limit into none", async () => {
+    const steady: Detector = { name: "steady", detect: () => new Promise((r) => setTimeout(() => r([]), 50)) };
+    const s = createSanitizer([steady], { ...OPTS, detectorTimeoutMs: 2 ** 31 - 1 });
+    expect(await s.sanitize(email({ text: "word ".repeat(4_000) }), new ThreadTokens())).toMatchObject({ ok: true });
+  });
+
   it("aborts a timed-out detector and ignores its late result", async () => {
     let signal: AbortSignal | undefined;
     let settled = false;
@@ -224,6 +244,25 @@ describe("sanitizer", () => {
     expect(r.email.to).toEqual([{ display: "[PERSON_1] <[EMAIL_2]>", domain: "other.io", internal: false }]);
   });
 
+  it.each([
+    ["x@Mail.Example.co.uk", "mail.example.co.uk"],
+    ["x@xn--mller-kva.example", "xn--mller-kva.example"],
+    ["x@müller.example", "müller.example"],
+    ["mario@[192.168.1.5]", ""],
+    ["mario@192.168.1.5", ""],
+    ["mario@rossi.example tel 3331234567", ""],
+    ["mario@Mario Rossi", ""],
+    ["mario@rossi", ""],
+    ["mario%40rossi.example", ""],
+    ["a@mario%40rossi.example", ""],
+    ["a@-x.example", ""],
+    ["a@x..example", ""],
+    [`a@${"x.".repeat(130)}example`, ""],
+  ])("keeps the domain of %s only if it is a hostname", async (address, domain) => {
+    const r = await createSanitizer([none], OPTS).sanitize(email({ from: { email: address } }), new ThreadTokens());
+    expect(r.ok && r.email.from).toEqual({ display: "[EMAIL_1]", domain, internal: false });
+  });
+
   it("generalizes age and city", async () => {
     const llm = quoteDetector("llm", [["living in Rome", "LOCATION"]]);
     const r = await createSanitizer([pattern(), llm], OPTS).sanitize(
@@ -246,6 +285,23 @@ describe("sanitizer", () => {
     const r = await createSanitizer([none], OPTS).sanitize(e, new ThreadTokens());
     if (!r.ok) throw new Error(r.reason);
     expect(r.email.text).toBe("Annual report from [PERSON_3], Al and [EMAIL_1]");
+  });
+
+  it("matches a participant's address in percent-encoded form", async () => {
+    const e = email({
+      from: { email: "o'brien+news@x.example" },
+      text: "a O%27Brien%2Bnews%40x.example b o'brien%2bnews%2540x%2Eexample c o'brien+news@x.example",
+    });
+    const r = await createSanitizer([none], OPTS).sanitize(e, new ThreadTokens());
+    expect(r.ok && r.email.text).toMatch(/^a \[EMAIL_\d\] b \[EMAIL_\d\] c \[EMAIL_1\]$/);
+  });
+
+  it("fires the tripwire on an encoded address no detector reported", async () => {
+    const base64 = Buffer.from("marco.rossi@example.it").toString("base64url");
+    for (const [text, detail] of [["a marco%40x.example", "EMAIL"], [`https://x.example/u/${base64}`, "EMAIL"]] as const) {
+      const r = await createSanitizer([none], OPTS).sanitize(email({ text }), new ThreadTokens());
+      expect(r).toEqual({ ok: false, reason: "tripwire", detail });
+    }
   });
 
   it("matches a header name across a line break", async () => {

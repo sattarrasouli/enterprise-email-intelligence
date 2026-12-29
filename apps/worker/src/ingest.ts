@@ -1,8 +1,9 @@
 import { createHmac } from "node:crypto";
-import { type GmailClient, type GmailMessage, parseGmailMessage } from "@eei/connectors";
+import { type GmailClient, type GmailMessage, isOwnDigest, parseGmailMessage } from "@eei/connectors";
 import type { RawEmail } from "@eei/core";
 import {
   type Db,
+  finishIfStored,
   getDataKey,
   getMailbox,
   insertNeedsReview,
@@ -11,7 +12,6 @@ import {
   lockThread,
   type Mailbox,
   markNeedsReauth,
-  messageExists,
   removePending,
   type ReviewReason,
   saveTokens,
@@ -20,6 +20,7 @@ import {
 import type { Sanitizer } from "@eei/pii";
 import type { IngestJob } from "./queues.js";
 import { SafeError, type SafeErrorCode, toSafeError } from "./safe-error.js";
+import type { Sorted, Sorter } from "./sort.js";
 
 const SKIPPED_LABELS = new Set(["SPAM", "TRASH", "DRAFT", "CHAT", "CATEGORY_PROMOTIONS"]);
 
@@ -33,6 +34,8 @@ export interface IngestDeps {
   masterKey: Buffer;
   clientFor(refreshToken: string): GmailClient;
   sanitizer: Sanitizer;
+  /** Sorts what cannot be sanitized. */
+  sort?: Sorter | undefined;
 }
 
 export type IngestOutcome = "stored" | "needs_review" | "skipped";
@@ -51,23 +54,30 @@ export async function ingestMessage(
   attempt: { isLast: boolean },
 ): Promise<IngestOutcome> {
   let threadId: string | undefined;
+  let email: RawEmail | undefined;
   try {
     const start = await openMailbox(deps, job);
     if (!start) return "skipped";
 
     const message = await fetchMessage(deps, job, start.mailbox);
-    if (!message || message.labelIds.some((label) => SKIPPED_LABELS.has(label))) {
+    if (
+      !message ||
+      message.labelIds.some((label) => SKIPPED_LABELS.has(label)) ||
+      isOwnDigest(message.raw, start.dataKey, job.mailboxId)
+    ) {
       await withOrg(deps.db, job.orgId, (tx) => removePending(tx, job.mailboxId, job.messageId));
       return "skipped";
     }
     threadId = message.threadId;
 
-    await sanitizeAndStore(deps, job, await parseGmailMessage(job.mailboxId, message), start.dataKey);
+    email = await parseGmailMessage(job.mailboxId, message);
+    await sanitizeAndStore(deps, job, email, start.dataKey);
     return "stored";
   } catch (error) {
     const safe = toSafeError(error);
     if (!endsInReview(safe.code) || !(attempt.isLast || NOT_RETRIED.has(safe.code))) throw safe;
-    await storeNeedsReview(deps.db, job, reviewReason(safe.code), threadId);
+    const sorted = email && (await deps.sort?.(job.orgId, email));
+    await storeNeedsReview(deps.db, job, { reason: reviewReason(safe.code), threadId, sorted });
     return "needs_review";
   }
 }
@@ -76,12 +86,13 @@ export async function ingestMessage(
 async function storeNeedsReview(
   db: Db,
   { orgId, mailboxId, messageId }: IngestJob,
-  reason: ReviewReason,
-  threadId?: string,
+  { reason, threadId, sorted }: { reason: ReviewReason; threadId: string | undefined; sorted: Sorted | null | undefined },
 ): Promise<void> {
   try {
     await withOrg(db, orgId, (tx) =>
-      insertNeedsReview(tx, { mailboxId, messageId, reason, ...(threadId !== undefined && { threadId }) }),
+      insertNeedsReview(tx, {
+        mailboxId, messageId, reason, ...(threadId !== undefined && { threadId }), ...(sorted && { sorted }),
+      }),
     );
   } catch (error) {
     throw toSafeError(error);
@@ -94,10 +105,7 @@ async function openMailbox(
   { orgId, mailboxId, messageId }: IngestJob,
 ): Promise<{ mailbox: Mailbox; dataKey: Buffer } | null> {
   return withOrg(db, orgId, async (tx) => {
-    if (await messageExists(tx, mailboxId, messageId)) {
-      await removePending(tx, mailboxId, messageId);
-      return null;
-    }
+    if (await finishIfStored(tx, mailboxId, messageId)) return null;
     const dataKey = await getDataKey(tx, masterKey);
     const mailbox = await getMailbox(tx, mailboxId, dataKey);
     return mailbox?.status === "active" ? { mailbox, dataKey } : null;

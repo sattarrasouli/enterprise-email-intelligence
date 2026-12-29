@@ -86,3 +86,39 @@ jobs:
           name: pii-eval-report
           path: packages/eval/reports/
           if-no-files-found: ignore
+
+  # Builds the containers and starts everything but the worker, whose local model is too large for this machine.
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fill in the settings
+        run: |
+          sed -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -hex 24)|" \
+              -e "s|^VAULT_MASTER_KEY=.*|VAULT_MASTER_KEY=$(openssl rand -base64 32)|" \
+              -e "s|^\(GOOGLE_CLIENT_[A-Z]*\)=.*|\1=ci|" \
+              -e "s|^DEEPSEEK_API_KEY=.*|DEEPSEEK_API_KEY=ci|" infra/.env.example > infra/.env
+      - run: docker compose build
+        working-directory: infra
+      - run: docker compose up --detach --wait web redis
+        working-directory: infra
+      - name: Check the running services
+        working-directory: infra
+        run: |
+          set -eux
+          curl --fail --silent http://localhost:3000/api/health
+          curl --fail --silent http://localhost:3000/ | grep --quiet "Email intelligence"
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:3000/api/me)" = 401
+          add() { docker compose run --rm --no-deps worker node dist/cli.js user:add "$1" 2>&1; }
+          add before@acme.example
+          file="$(./backup.sh "$RUNNER_TEMP/backup")"
+          add after@acme.example
+          echo restore | ./restore.sh "$file"
+          # The first is back, the second is gone.
+          (add before@acme.example || true) | grep "already belongs"
+          add after@acme.example
+      - if: failure()
+        run: docker compose logs
+        working-directory: infra

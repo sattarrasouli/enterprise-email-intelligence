@@ -29,10 +29,10 @@ describe("alignTokens", () => {
     expect(text.slice(d[0]!.start, d[0]!.end)).toBe("Anna");
   });
 
-  it("drops low-score entities and uses the minimum score", () => {
+  it("drops low-score entities and uses the average score", () => {
     expect(alignTokens("Anna Bianchi", [t("B-PER", "Anna", 0.3)])).toEqual([]);
     const d = alignTokens("Anna Bianchi", [t("B-PER", "Anna", 0.9), t("I-PER", "Bianchi", 0.6)]);
-    expect(d[0]!.score).toBe(0.6);
+    expect(d[0]!.score).toBeCloseTo(0.75);
   });
 
   it("maps types and drops MISC", () => {
@@ -108,5 +108,30 @@ describe("alignTokens", () => {
     const text = "Dear Niccolò,";
     const d = alignTokens(text, [t("B-PER", "Nic"), t("I-PER", "##col")]);
     expect(text.slice(d[0]!.start, d[0]!.end)).toBe("Niccolò");
+  });
+
+  it("keeps its place through tokens outside any entity", () => {
+    const text = "In Italia: Ippolita";
+    const tokens = [t("O", "In"), t("O", "Italia"), t("O", ":"), t("B-PER", "I"), t("I-PER", "##ppo"), t("I-PER", "##lita")];
+    expect(alignTokens(text, tokens)).toMatchObject([{ start: 11, end: 19, type: "PERSON" }]);
+  });
+
+  it("steps over words the model could not read, using the token index", () => {
+    const text = "\u{1F600} Ivanishvili at Ivo";
+    const tokens = [
+      { ...t("O", "at"), index: 3 },
+      { ...t("B-PER", "I"), index: 4 },
+      { ...t("I-PER", "##vo"), index: 5 },
+    ];
+    expect(alignTokens(text, tokens)).toMatchObject([{ start: 18, end: 21, type: "PERSON" }]);
+  });
+
+  it("keeps a name when only one of its pieces is uncertain", () => {
+    const tokens = [
+      { entity: "B-PER", word: "Per", score: 0.98 },
+      { entity: "I-PER", word: "##dita", score: 0.43 },
+      { entity: "I-PER", word: "Rossi", score: 0.99 },
+    ];
+    expect(alignTokens("Perdita Rossi", tokens)).toMatchObject([{ start: 0, end: 13 }]);
   });
 });

@@ -18,7 +18,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "eval:pii": "tsx src/run-pii.ts --langs en,it --per-lang 200 --seed 1 --detectors patterns,ner,llm",
-    "eval:pii:ci": "tsx src/run-pii.ts --langs en,it --per-lang 40 --seed 1 --detectors patterns,ner --classes direct"
+    "eval:pii:ci": "tsx src/run-pii.ts --langs en,it --per-lang 40 --seed 1 --detectors patterns,ner --classes direct",
+    "eval:insight": "tsx src/run-insight.ts"
   },
   "dependencies": {
     "@eei/core": "workspace:*",

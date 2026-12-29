@@ -34,6 +34,14 @@ describe("structured generation", () => {
     expect(m.doGenerateCalls).toHaveLength(1);
   });
 
+  it("puts the schema in the prompt and reads an answer in a code block", async () => {
+    const m = mock('```json\n{"n":7}\n```');
+    await expect(generateLocal(asLocal(m), schema, "sys", "hi")).resolves.toEqual({ n: 7 });
+    const system = JSON.stringify(m.doGenerateCalls[0]!.prompt[0]);
+    expect(system).toContain("sys");
+    expect(system).toContain("properties");
+  });
+
   it("retries once on invalid JSON then succeeds", async () => {
     const m = mock("{bad", '{"n":2}');
     await expect(generateLocal(asLocal(m), schema, "sys", "hi")).resolves.toEqual({ n: 2 });

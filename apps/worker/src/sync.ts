@@ -97,7 +97,9 @@ async function listSince(client: GmailClient, fromMs: number): Promise<{ message
   // Read before listing: mail arriving meanwhile is then found again through history, not missed.
   const { historyId } = await client.getProfile();
   const messageIds: string[] = [];
-  for await (const id of client.listMessageIds(`after:${Math.floor(fromMs / 1000)}`)) messageIds.push(id);
+  // Ingest skips promotions anyway; leaving them out here saves fetching each one.
+  const query = `after:${Math.floor(fromMs / 1000)} -category:promotions`;
+  for await (const id of client.listMessageIds(query)) messageIds.push(id);
   return { messageIds, historyId };
 }
 

@@ -37,7 +37,7 @@ export type MessageRow = {
 
 export function gmailMessage(
   id: string,
-  o: { threadId?: string; labels?: string[]; from?: { name: string; email: string }; body?: string } = {},
+  o: { threadId?: string; labels?: string[]; from?: { name: string; email: string }; body?: string; at?: Date } = {},
 ): GmailMessage {
   const from = o.from ?? MARCO;
   const mime = [
@@ -52,7 +52,7 @@ export function gmailMessage(
     id,
     threadId: o.threadId ?? "aa01",
     labelIds: o.labels ?? ["INBOX"],
-    internalDate: "1767323045000",
+    internalDate: String(o.at?.getTime() ?? 1767323045000),
     raw: Buffer.from(mime).toString("base64url"),
   };
 }
@@ -80,9 +80,9 @@ export async function createIngestFixture() {
   const ref: MailboxRef = { orgId: "", mailboxId: "" };
   const deps: IngestDeps = { db, masterKey, clientFor, sanitizer: sanitizerWith(patterns) };
 
-  const connect = (refreshToken: string) =>
+  const connect = (refreshToken: string, canModify = false) =>
     withOrg(db, ref.orgId, async (tx) =>
-      upsertMailbox(tx, { email: OWNER, refreshToken, historyId: "100" }, await getDataKey(tx, masterKey)),
+      upsertMailbox(tx, { email: OWNER, refreshToken, historyId: "100", canModify }, await getDataKey(tx, masterKey)),
     );
 
   return {
@@ -138,6 +138,17 @@ export async function createIngestFixture() {
         [ref.mailboxId],
       );
       return rows;
+    },
+    async setMailboxSettings(settings: object) {
+      await admin.query("update mailboxes set settings = $2 where id = $1", [ref.mailboxId, JSON.stringify(settings)]);
+    },
+    /** As if nothing had happened in any thread for this many days. */
+    async ageVault(days: number) {
+      await admin.query("update pii_vault set last_activity_at = now() - make_interval(days => $1)", [days]);
+    },
+    /** Rows of this mailbox, read past row security. `sql` must not have a where clause. */
+    async query(sql: string): Promise<Record<string, unknown>[]> {
+      return (await admin.query(`${sql} where mailbox_id = $1`, [ref.mailboxId])).rows;
     },
     /** Every row of every table exactly as stored, read past row security. */
     async dumpAllTables(): Promise<Record<string, unknown[]>> {

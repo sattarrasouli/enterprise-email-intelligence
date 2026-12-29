@@ -74,8 +74,9 @@ describe.skipIf(skipDbTests)("database status", () => {
             { status: "sanitized", reviewReason: null, count: 1 },
           ],
           pending: 2,
+          analyzed: [],
         },
-        { orgId: orgB, mailboxId: idle, status: "needs_reauth", lastSyncedAt: null, messages: [], pending: 0 },
+        { orgId: orgB, mailboxId: idle, status: "needs_reauth", lastSyncedAt: null, messages: [], pending: 0, analyzed: [] },
       ]),
     );
     expect(JSON.stringify(status)).not.toContain("acme.example");

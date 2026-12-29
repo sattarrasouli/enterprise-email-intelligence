@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+**/.env
+**/.env.*
+!**/.env.example
+.git
+.cache
+.playwright-mcp
+.superpowers
+packages/eval/reports

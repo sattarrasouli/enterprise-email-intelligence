@@ -1,9 +1,17 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { ConnectorError, OAuthError } from "@eei/connectors";
-import { addPending, createOrg, insertNeedsReview, markNeedsReauth, withOrg } from "@eei/db";
+import {
+  addPending,
+  createOrg,
+  getDataKey,
+  insertNeedsReview,
+  markNeedsReauth,
+  upsertMailbox,
+  withOrg,
+} from "@eei/db";
 import { skipDbTests } from "@eei/db/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { authorizeInBrowser, connectMailbox, type ConnectDeps, runCli } from "./cli.js";
+import { authorizeInBrowser, connectMailbox, type ConnectDeps, crashHandler, runCli } from "./cli.js";
 import { createWorkerDb, FakeAccount, type WorkerDb } from "./main.test-util.js";
 
 const google = { clientId: "invented-id", clientSecret: "invented-secret" };
@@ -26,14 +34,28 @@ describe("runCli", () => {
   it("rejects an unknown command", async () => {
     const { lines, io } = capture();
     expect(await runCli(["nope"], {}, io)).toBe(2);
-    expect(lines).toEqual(["usage: cli <db:migrate | mailbox:connect | mailbox:status>"]);
+    expect(await runCli(["mailbox:status", "extra"], {}, io)).toBe(2);
+    expect(await runCli(["mailbox:retry", "one", "two"], {}, io)).toBe(2);
+    expect(new Set(lines).size).toBe(1);
+    expect(lines.slice(0, 1)).toEqual(["usage: cli <db:migrate | mailbox:connect | mailbox:status | mailbox:retry [mailbox ID] | vault:rotate | user:add [email address]>"]);
+  });
+});
+
+describe("crashHandler", () => {
+  it("prints a fixed text instead of the error and exits with a failure", () => {
+    const { lines, io } = capture();
+    const exit = vi.fn<(code: number) => void>();
+    const handle: (error: Error) => void = crashHandler(io, exit);
+    handle(new Error("postgres://owner:hidden@db.example/x"));
+    expect(lines).toEqual(["error: Unexpected failure (internal)."]);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 });
 
 describe("authorizeInBrowser", () => {
   it("gives up when the consent takes too long", async () => {
     const { lines, io } = capture();
-    await expect(authorizeInBrowser(google, io.out, 50)).rejects.toMatchObject({ code: "aborted" });
+    await expect(authorizeInBrowser(google, io.out, false, 50)).rejects.toMatchObject({ code: "aborted" });
     expect(lines.join("\n")).toContain("https://accounts.google.com/");
     expect(lines.join("\n")).not.toContain(google.clientSecret);
   });
@@ -138,6 +160,40 @@ describe.skipIf(skipDbTests)("mailbox commands", () => {
       "  needs_review  2 (tripwire)",
       "  pending       1",
     ]);
+  });
+
+  it("retry moves review messages of every org back to pending and prints their number", async () => {
+    const first = await connectMailbox(deps);
+    const { orgId } = await createOrg(database.db, "Other", masterKey);
+    const { mailboxId } = await withOrg(database.db, orgId, async (tx) =>
+      upsertMailbox(tx, { email: "b@b.example", refreshToken: "r", historyId: "1" }, await getDataKey(tx, masterKey)),
+    );
+    const second = { orgId, mailboxId };
+    for (const ref of [first, second]) {
+      await withOrg(database.db, ref.orgId, async (tx) => {
+        await insertNeedsReview(tx, { mailboxId: ref.mailboxId, messageId: "a1", reason: "detector_timeout" });
+      });
+    }
+    const { lines, io } = capture();
+    expect(await runCli(["mailbox:retry", second.mailboxId], env, io)).toBe(0);
+    expect([await database.pending(first), await database.pending(second)]).toEqual([[], ["a1"]]);
+    await withOrg(database.db, second.orgId, (tx) =>
+      insertNeedsReview(tx, { mailboxId: second.mailboxId, messageId: "a1", reason: "internal" }),
+    );
+    expect(await runCli(["mailbox:retry"], env, io)).toBe(0);
+    expect([await database.pending(first), await database.pending(second)]).toEqual([["a1"], ["a1"]]);
+    expect(lines).toEqual(["Messages to process again: 1", "Messages to process again: 2"]);
+  });
+
+  it.each(["owner@acme.example", randomUUID()])("retry refuses the mailbox ID %s without repeating it", async (id) => {
+    const ref = await connectMailbox(deps);
+    await withOrg(database.db, ref.orgId, (tx) =>
+      insertNeedsReview(tx, { mailboxId: ref.mailboxId, messageId: "a1", reason: "internal" }),
+    );
+    const { lines, io } = capture();
+    expect(await runCli(["mailbox:retry", id], env, io)).toBe(1);
+    expect(lines).toEqual(["error: There is no mailbox with this ID. Run: pnpm mailbox:status"]);
+    expect(await database.pending(ref)).toEqual([]);
   });
 
   it("status says when no mailbox is connected", async () => {

@@ -18,6 +18,27 @@ export interface GmailClient {
   getMessage(id: string): Promise<GmailMessage>;
   /** Asks Gmail to announce changes anywhere in the mailbox on a Pub/Sub topic. */
   watch(topic: string): Promise<{ expiresAt: Date }>;
+
+  // The rest needs GMAIL_MODIFY_SCOPE. There is no method that sends mail, on purpose.
+  /** The label IDs of these names, in the same order. Creates the labels that do not exist. */
+  ensureLabels(names: readonly string[]): Promise<string[]>;
+  addLabels(messageId: string, labelIds: readonly string[]): Promise<void>;
+  getReplyHeaders(messageId: string): Promise<ReplyHeaders>;
+  /** `raw` as made by `composeMessage`. */
+  createDraft(threadId: string, raw: string): Promise<{ draftId: string }>;
+  /** Puts a message straight into the mailbox, without sending anything. */
+  insertMessage(raw: string, labelIds: readonly string[]): Promise<{ messageId: string }>;
+}
+
+/** Header values of a stored message as they are, undefined where the message has none. */
+export interface ReplyHeaders {
+  from?: string;
+  replyTo?: string;
+  subject?: string;
+  messageId?: string;
+  references?: string;
+  /** Sent by a program or to a list, so nobody waits for an answer. */
+  isAutomatic: boolean;
 }
 
 export interface GmailClientOptions extends OAuthClientOptions {
@@ -56,6 +77,35 @@ const WatchSchema = z.object({
     .transform((ms) => new Date(Number(ms)))
     .pipe(z.date()),
 });
+
+const LabelSchema = z.object({ id: z.string(), name: z.string() });
+const LabelListSchema = z.object({ labels: z.array(LabelSchema).default([]) });
+const HeadersSchema = z.object({
+  payload: z.object({ headers: z.array(z.object({ name: z.string(), value: z.string() })).default([]) }),
+});
+const DraftSchema = z.object({ id: z.string() });
+const REPLY_HEADERS = [
+  "From", "Reply-To", "Subject", "Message-ID", "References", "Auto-Submitted", "List-Unsubscribe", "List-Id", "Precedence",
+];
+
+function toReplyHeaders(headers: { name: string; value: string }[]): ReplyHeaders {
+  const get = (name: string) => headers.find((h) => h.name.toLowerCase() === name)?.value || undefined;
+  const from = get("from");
+  const automatic =
+    (get("auto-submitted") ?? "no").toLowerCase() !== "no" ||
+    get("list-unsubscribe") !== undefined ||
+    get("list-id") !== undefined ||
+    /^(bulk|list|junk)$/i.test(get("precedence")?.trim() ?? "") ||
+    /\b(no|do.?not).?reply\b|mailer-daemon/i.test(from ?? "");
+  const values = {
+    from,
+    replyTo: get("reply-to"),
+    subject: get("subject"),
+    messageId: get("message-id"),
+    references: get("references"),
+  };
+  return { ...Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined)), isAutomatic: automatic };
+}
 
 export function createGmailClient(o: GmailClientOptions): GmailClient {
   const auth = createAuthClient(o);
@@ -140,6 +190,63 @@ export function createGmailClient(o: GmailClientOptions): GmailClient {
         users.watch({ userId: "me", requestBody: { topicName: topic } }),
       );
       return { expiresAt: expiration };
+    },
+
+    async ensureLabels(names) {
+      const { labels } = await call(LabelListSchema, () => users.labels.list({ userId: "me" }));
+      // Gmail refuses a second label that differs only in case.
+      const ids = new Map(labels.map((label) => [label.name.toLowerCase(), label.id]));
+      const found: string[] = [];
+      for (const name of names) {
+        let id = ids.get(name.toLowerCase());
+        if (id === undefined) {
+          ({ id } = await call(LabelSchema, () =>
+            users.labels.create({
+              userId: "me",
+              requestBody: { name, labelListVisibility: "labelShow", messageListVisibility: "show" },
+            }),
+          ));
+          ids.set(name.toLowerCase(), id);
+        }
+        found.push(id);
+      }
+      return found;
+    },
+
+    async addLabels(messageId, labelIds) {
+      await call(
+        MessageRefSchema,
+        () => users.messages.modify({ userId: "me", id: messageId, requestBody: { addLabelIds: [...labelIds] } }),
+        "not_found",
+      );
+    },
+
+    async getReplyHeaders(messageId) {
+      const { payload } = await call(
+        HeadersSchema,
+        () =>
+          users.messages.get({ userId: "me", id: messageId, format: "metadata", metadataHeaders: REPLY_HEADERS }),
+        "not_found",
+      );
+      return toReplyHeaders(payload.headers);
+    },
+
+    async createDraft(threadId, raw) {
+      const { id } = await call(DraftSchema, () =>
+        users.drafts.create({ userId: "me", requestBody: { message: { threadId, raw } } }),
+      );
+      return { draftId: id };
+    },
+
+    async insertMessage(raw, labelIds) {
+      const { id } = await call(MessageRefSchema, () =>
+        users.messages.insert({
+          userId: "me",
+          internalDateSource: "receivedTime",
+          requestBody: { raw, labelIds: [...labelIds] },
+        }),
+      );
+      return { messageId: id };
     },
   };
 }

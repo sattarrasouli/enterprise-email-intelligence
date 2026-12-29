@@ -95,6 +95,35 @@ export function orderTemplates(templates: readonly EmailTemplate[], rng: Rng): E
 
 export type GenerateOptions = { seed: number; perLang: number; langs: Lang[] };
 
+/** One email from one template, with everybody and everything in it invented. */
+export function fillTemplate(
+  template: EmailTemplate,
+  { rng, lang, seed, id }: { rng: Rng; lang: Lang; seed: number; id: string },
+): { email: CorpusEmail; values: string[] } {
+  const from = person(rng, lang);
+  const to = person(rng, lang);
+  const h: Header = { from, to, fromEmail: emailFor(rng, from), toEmail: emailFor(rng, to) };
+  const subject = fill(template.subject, "subject", rng, lang, h);
+  const body = fill(template.body, "body", rng, lang, h);
+  const receivedAt = new Date(Date.UTC(2025, 0, 1) + rng.int(0, 365 * 86_400) * 1000).toISOString();
+  const raw = RawEmailSchema.parse({
+    mailboxId: `mbx-${seed}`,
+    messageId: `<${id}@mail-demo.example>`,
+    threadId: `thr-${id}`,
+    from: { name: from.full, email: h.fromEmail },
+    to: [{ name: to.full, email: h.toEmail }],
+    cc: [],
+    subject: subject.text,
+    text: body.text,
+    receivedAt,
+    labels: ["INBOX"],
+  });
+  return {
+    email: { id, lang, raw, gold: [...subject.gold, ...body.gold] },
+    values: [...subject.values, ...body.values],
+  };
+}
+
 /** Same as generateCorpus, but also returns the filled value of every gold span (aligned with `gold`). */
 export function generateCorpusDetailed(opts: GenerateOptions): { email: CorpusEmail; values: string[] }[] {
   const o = OptionsSchema.parse(opts);
@@ -105,29 +134,7 @@ export function generateCorpusDetailed(opts: GenerateOptions): { email: CorpusEm
     for (let i = 0; i < o.perLang; i++) {
       const template = templates[i % templates.length];
       if (!template) throw new Error("no templates");
-      const from = person(rng, lang);
-      const to = person(rng, lang);
-      const h: Header = { from, to, fromEmail: emailFor(rng, from), toEmail: emailFor(rng, to) };
-      const subject = fill(template.subject, "subject", rng, lang, h);
-      const body = fill(template.body, "body", rng, lang, h);
-      const id = `${lang}-${o.seed}-${i}`;
-      const receivedAt = new Date(Date.UTC(2025, 0, 1) + rng.int(0, 365 * 86_400) * 1000).toISOString();
-      const raw = RawEmailSchema.parse({
-        mailboxId: `mbx-${o.seed}`,
-        messageId: `<${id}@mail-demo.example>`,
-        threadId: `thr-${id}`,
-        from: { name: from.full, email: h.fromEmail },
-        to: [{ name: to.full, email: h.toEmail }],
-        cc: [],
-        subject: subject.text,
-        text: body.text,
-        receivedAt,
-        labels: ["INBOX"],
-      });
-      out.push({
-        email: { id, lang, raw, gold: [...subject.gold, ...body.gold] },
-        values: [...subject.values, ...body.values],
-      });
+      out.push(fillTemplate(template, { rng, lang, seed: o.seed, id: `${lang}-${o.seed}-${i}` }));
     }
   }
   return out;

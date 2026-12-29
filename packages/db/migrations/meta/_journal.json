@@ -29,6 +29,41 @@
       "when": 1798307334084,
       "tag": "0003_pending_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798407441530,
+      "tag": "0004_insights",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798408028269,
+      "tag": "0005_actions",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798408529866,
+      "tag": "0006_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798409447482,
+      "tag": "0007_pilot",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798575422034,
+      "tag": "0008_sorted",
+      "breakpoints": true
     }
   ]
 }

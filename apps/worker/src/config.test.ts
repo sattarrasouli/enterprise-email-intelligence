@@ -31,6 +31,7 @@ describe("loadWorkerConfig", () => {
       backfillDays: 7,
       syncIntervalMs: 120_000,
       ingestConcurrency: 2,
+      gmailActions: false,
     });
   });
 

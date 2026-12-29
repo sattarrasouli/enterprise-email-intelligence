@@ -1,5 +1,6 @@
-import { createGmailClient, type GmailClient, runOAuthFlow } from "@eei/connectors";
+import { createGmailClient, GMAIL_MODIFY_SCOPE, GMAIL_SCOPE, type GmailClient, runOAuthFlow } from "@eei/connectors";
 import {
+  addUser,
   createOrg,
   type Db,
   getDataKey,
@@ -8,9 +9,15 @@ import {
   type MailboxRef,
   mailboxStatus,
   migrateDb,
+  type OrgTx,
+  retryReviewed,
+  retryUnanswered,
+  rotateMasterKey,
   upsertMailbox,
   withOrg,
+  writeAudit,
 } from "@eei/db";
+import { MasterKeySchema } from "@eei/core";
 import { VaultError } from "@eei/pii";
 import { z } from "zod";
 import { loadWorkerConfig, type WorkerConfig } from "./config.js";
@@ -26,6 +33,8 @@ export interface ConnectDeps {
   masterKey: Buffer;
   /** Asks the mailbox owner for access. */
   authorize(): Promise<{ refreshToken: string }>;
+  /** Whether `authorize` asks for more than reading. */
+  canModify?: boolean;
   clientFor(refreshToken: string): GmailClient;
 }
 
@@ -46,7 +55,7 @@ export async function connectMailbox(deps: ConnectDeps): Promise<MailboxRef> {
   const { mailboxId } = await withOrg(db, orgId, async (tx) =>
     upsertMailbox(
       tx,
-      { email: email.data, refreshToken, historyId: profile.historyId },
+      { email: email.data, refreshToken, historyId: profile.historyId, canModify: deps.canModify ?? false },
       await getDataKey(tx, masterKey),
     ),
   );
@@ -72,6 +81,7 @@ async function checkMasterKey(db: Db, orgId: string, masterKey: Buffer): Promise
 export async function authorizeInBrowser(
   google: WorkerConfig["google"],
   print: (line: string) => void,
+  canModify = false,
   timeoutMs = CONSENT_TIMEOUT_MS,
 ): Promise<{ refreshToken: string }> {
   const controller = new AbortController();
@@ -81,6 +91,7 @@ export async function authorizeInBrowser(
   try {
     return await runOAuthFlow({
       ...google,
+      scope: canModify ? GMAIL_MODIFY_SCOPE : GMAIL_SCOPE,
       signal: controller.signal,
       onUrl: (url) => print(`Open this page in a browser on this computer and allow access:\n\n${url}\n`),
     });
@@ -100,6 +111,7 @@ function formatStatus(mailbox: MailboxOverview): string[] {
       row(status, reviewReason ? `${count} (${reviewReason})` : count),
     ),
     row("pending", mailbox.pending),
+    ...mailbox.analyzed.map(({ status, count }) => row("analyzed", status === "ok" ? count : `${count} (${status})`)),
   ];
 }
 
@@ -108,18 +120,25 @@ export interface CliIo {
   err(line: string): void;
 }
 
-const COMMANDS: Record<string, (config: WorkerConfig, io: CliIo) => Promise<void>> = {
+type Command = (config: WorkerConfig, io: CliIo, arg: string | undefined, env: Env) => Promise<void>;
+type Env = Record<string, string | undefined>;
+
+/** The names of the optional arguments, by command. */
+const ARGUMENTS: Record<string, string> = { "mailbox:retry": "mailbox ID", "user:add": "email address" };
+
+const COMMANDS: Record<string, Command> = {
   async "db:migrate"(config, io) {
     await migrateDb(config.databaseUrl);
     io.out("The database is up to date.");
   },
 
-  async "mailbox:connect"({ databaseUrl, vault, google }, io) {
+  async "mailbox:connect"({ databaseUrl, vault, google, gmailActions }, io) {
     await withDatabase(databaseUrl, async (db) => {
       const { mailboxId } = await connectMailbox({
         db,
         masterKey: vault.masterKey,
-        authorize: () => authorizeInBrowser(google, io.out),
+        authorize: () => authorizeInBrowser(google, io.out, gmailActions),
+        canModify: gmailActions,
         clientFor: (refreshToken) => createGmailClient({ ...google, refreshToken }),
       });
       io.out(`Connected mailbox ${mailboxId}.`);
@@ -131,7 +150,61 @@ const COMMANDS: Record<string, (config: WorkerConfig, io: CliIo) => Promise<void
     if (mailboxes.length === 0) io.out("No mailbox is connected. Run: pnpm mailbox:connect");
     for (const mailbox of mailboxes) for (const line of formatStatus(mailbox)) io.out(line);
   },
+
+  async "mailbox:retry"({ databaseUrl }, io, mailboxId) {
+    const count = await withDatabase(databaseUrl, (db) => retryReview(db, mailboxId));
+    io.out(`Messages to process again: ${count}`);
+  },
+
+  /** Run with the worker and the API stopped: they hold the old key. */
+  async "vault:rotate"({ databaseUrl, vault }, io, _arg, env) {
+    const newKey = MasterKeySchema.safeParse(env.NEW_VAULT_MASTER_KEY ?? "");
+    if (!newKey.success) throw new UserError("NEW_VAULT_MASTER_KEY must be 32 random bytes in base64: openssl rand -base64 32");
+    if (newKey.data.equals(vault.masterKey)) throw new UserError("NEW_VAULT_MASTER_KEY is the present key.");
+    try {
+      await withDatabase(databaseUrl, (db) => rotateMasterKey(db, vault.masterKey, newKey.data));
+    } catch (error) {
+      if (error instanceof VaultError) throw new UserError("VAULT_MASTER_KEY is not the key this database was set up with.");
+      throw error;
+    }
+    io.out("The new key is in place. Set VAULT_MASTER_KEY to it before starting the worker and the API again.");
+  },
+
+  /** The first person for the dashboard. They invite the others there. */
+  async "user:add"({ databaseUrl, vault }, io, address) {
+    const email = EmailSchema.safeParse(address);
+    if (!email.success) throw new UserError("Give the Google address of the person: pnpm user:add <email address>");
+    await withDatabase(databaseUrl, (db) => addOwner(db, vault.masterKey, email.data));
+    io.out("Added an owner. They can sign in to the dashboard with this Google address.");
+  },
 };
+
+async function addOwner(db: Db, masterKey: Buffer, email: string): Promise<void> {
+  const existing = await findOrg(db);
+  if (existing) await checkMasterKey(db, existing, masterKey);
+  const orgId = existing ?? (await createOrg(db, ORG_NAME, masterKey)).orgId;
+  await withOrg(db, orgId, async (tx) => {
+    const added = await addUser(tx, { email, role: "owner" });
+    if (!added) throw new UserError("This address already belongs to somebody.");
+    await writeAudit(tx, { action: "user.invited", subjectId: added.userId, actorId: null });
+  });
+}
+
+/** Makes `needs_review` messages and insights of every org, or of one mailbox, open again; the next sync queues them. */
+async function retryReview(db: Db, mailboxId?: string): Promise<number> {
+  if (mailboxId !== undefined) {
+    const mailbox = (await mailboxStatus(db)).find((box) => box.mailboxId === mailboxId.toLowerCase());
+    if (!mailbox) throw new UserError("There is no mailbox with this ID. Run: pnpm mailbox:status");
+    return withOrg(db, mailbox.orgId, (tx) => retryAll(tx, mailbox.mailboxId));
+  }
+  let count = 0;
+  for (const orgId of await listOrgIds(db)) count += await withOrg(db, orgId, (tx) => retryAll(tx));
+  return count;
+}
+
+async function retryAll(tx: OrgTx, mailboxId?: string): Promise<number> {
+  return (await retryReviewed(tx, mailboxId)) + (await retryUnanswered(tx, mailboxId));
+}
 
 async function withDatabase<T>(url: string, fn: (db: Db) => Promise<T>): Promise<T> {
   const db = await openDatabase(url);
@@ -146,12 +219,13 @@ async function withDatabase<T>(url: string, fn: (db: Db) => Promise<T>): Promise
 export async function runCli(argv: string[], env: Record<string, string | undefined>, io: CliIo): Promise<number> {
   const [name = "", ...rest] = argv;
   const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
-  if (!command || rest.length > 0) {
-    io.err(`usage: cli <${Object.keys(COMMANDS).join(" | ")}>`);
+  if (!command || rest.length > (name in ARGUMENTS ? 1 : 0)) {
+    const usage = Object.keys(COMMANDS).map((key) => (ARGUMENTS[key] ? `${key} [${ARGUMENTS[key]}]` : key));
+    io.err(`usage: cli <${usage.join(" | ")}>`);
     return 2;
   }
   try {
-    await command(loadWorkerConfig(env), io);
+    await command(loadWorkerConfig(env), io, rest[0], env);
     return 0;
   } catch (error) {
     io.err(`error: ${describeError(error)}`);
@@ -159,6 +233,14 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
   }
 }
 
+/** For errors outside any command's control. Node would print the whole error, which may quote secrets. */
+export const crashHandler = (io: CliIo, exit: (code: number) => void) => (): void => {
+  io.err(`error: ${describeError(undefined)}`);
+  exit(1);
+};
+
 if (import.meta.main) {
-  process.exitCode = await runCli(process.argv.slice(2), process.env, { out: console.log, err: console.error });
+  const io: CliIo = { out: console.log, err: console.error };
+  process.on("uncaughtException", crashHandler(io, process.exit));
+  process.exitCode = await runCli(process.argv.slice(2), process.env, io);
 }

@@ -6,16 +6,21 @@ The aim is to use capable cloud models on business email without sending names,
 phone numbers, IBANs or health details to them.
 
 It is built as a Forward Deployed Engineer portfolio project and for real use on
-a company mailbox. Phase 0 (foundation) and Phase 1 (the PII layer and its
-evaluation) are built. Phase 2 (Gmail ingest) runs from Gmail to Postgres in the
-automated tests, which use a stand-in for Gmail; it has **not been tried against
-real Google yet**. Analysis, drafts and the web app are later phases; see the
-[Phase plan](#phase-plan).
+a company mailbox. What it does:
+
+- reads new Gmail mail, hides personal data on your own machine, and stores only the result;
+- sorts and summarizes each message with any model you choose, cloud or local;
+- labels mail in Gmail, drafts replies and puts a morning digest into the inbox. It never sends anything;
+- shows it all in a dashboard where people see only their own mail, and every look at a hidden value is recorded.
+
+**Status:** all parts are built and pass their automated tests, which use stand-ins
+for Google and for the models. It has **not been run against real Google, a real
+Ollama model or a real cloud model yet**, and there has been no company pilot.
+The [case study](docs/case-study.md) tells the story of the design.
 
 ## Architecture
 
 Target design (from the [design spec](docs/superpowers/specs/2026-12-25-email-intelligence-design.md), section 5).
-Steps 1 and 2 and the trust line exist so far.
 
 ```
  Gmail ──► 1 INGEST      fetch, parse MIME → RawEmail (memory only)
@@ -26,6 +31,10 @@ Steps 1 and 2 and the trust line exist so far.
  ═══════════ TRUST LINE: only SanitizedText crosses ═══════════
            3 UNDERSTAND  packages/llm, any model by config → structured insight
            4 ACT         labels, drafts (rehydrated for the mailbox owner), digest
+                                    │
+                        Postgres (row security per org and mailbox)
+                                    │
+                 apps/api (sign-in, sharing, reveal, audit) ◄── apps/web
 ```
 
 ## Packages
@@ -37,8 +46,10 @@ Steps 1 and 2 and the trust line exist so far.
 | `@eei/pii` | Pattern, NER and contextual detectors, span merge, thread tokens, generalizer, sanitizer, vault, rehydration |
 | `@eei/connectors` | Gmail client, Google sign-in, MIME parsing into an in-memory `RawEmail` |
 | `@eei/db` | Postgres schema, migrations, row-level security per org, sealed tokens |
-| `@eei/worker` (`apps/worker`) | The process that syncs, sanitizes and stores mail, and the mailbox commands |
-| `@eei/eval` | Synthetic EN/IT corpus with gold spans, scoring, the PII eval runner and CI gate |
+| `@eei/worker` (`apps/worker`) | Syncs, sanitizes, analyzes, labels, drafts, writes digests and deletes expired values; also the commands |
+| `@eei/api` (`apps/api`) | Fastify API: Google sign-in, sharing, reveal, settings, audit log, export and deletion |
+| `@eei/web` (`apps/web`) | Next.js dashboard |
+| `@eei/eval` | Synthetic EN/IT corpus with gold spans, scoring, the PII eval and CI gate, and the model comparison |
 
 ## How to run
 
@@ -64,12 +75,26 @@ LLM_SANITIZE=ollama:llama3.2:3b VAULT_MASTER_KEY=$(openssl rand -base64 32) \
   EEI_MODEL_CACHE=.cache/models pnpm eval:pii
 ```
 
-`PII_DETECTOR_TIMEOUT_MS` (default 20000) sets the per-detector timeout for the
-sanitizer and the eval's startup probe (both eval tasks pass it through Turbo;
+`PII_DETECTOR_TIMEOUT_MS` (default 20000) sets the time each detector may take per
+6,000-character chunk of a message, and the limit of the eval's startup probe (both eval tasks pass it through Turbo;
 CI sets 120000 so a cold-cache model download fits in the probe). Reports are written to
 `packages/eval/reports/` and hold scores and run metadata only, never email text.
 
-### Gmail ingest
+### On a server
+
+`infra/` holds the containers for one company on one server. Follow the
+[deployment runbook](docs/runbook-deploy.md).
+
+### Compare models
+
+Runs 16 situations in English and Italian on each model and prints a table with
+accuracy, cost and time:
+
+```bash
+pnpm eval:insight --models deepseek:deepseek-flash,ollama:llama3.2:3b
+```
+
+### On your own machine
 
 Needs Postgres, Redis, Ollama and a Google OAuth client. The
 [Gmail runbook](docs/runbook-gmail.md) has the full setup. With `.env` filled in:
@@ -79,7 +104,22 @@ pnpm db:migrate        # create or update the tables
 pnpm mailbox:connect   # sign in with Google in the browser
 pnpm worker            # sync and ingest until Ctrl-C
 pnpm mailbox:status    # message counts per mailbox, no addresses
+pnpm mailbox:retry     # process the needs_review messages again
+
+pnpm user:add you@company.com   # the first person for the dashboard
+pnpm api                        # in one terminal
+pnpm web                        # in another, then open http://localhost:3000
 ```
+
+Admins can add categories of their own under **Settings**, and choose there among the
+models listed in `LLM_CHOICES`.
+
+`LLM_ANALYZE` turns on sorting and summaries, `LLM_DRAFT` replies, and
+`GMAIL_ACTIONS=on` everything that changes something in Gmail. Set the last one before
+connecting the mailbox, because Google has to be asked for more than reading.
+
+Mail is polled every 2 minutes. An optional Pub/Sub pull subscription makes syncs start sooner; see
+[Faster syncs with Pub/Sub](docs/runbook-gmail.md#faster-syncs-with-pubsub).
 
 Do not expose Postgres or Redis publicly.
 
@@ -88,6 +128,8 @@ Do not expose Postgres or Redis publicly.
 - **Layered detection.** (a) Regexes with validators: libphonenumber, IBAN
   checksums, Luhn, codice fiscale, SSN, prefixed and keyword-led account IDs,
   EN/IT street addresses, keyword-anchored birth dates, personal URLs, IPs.
+  Email addresses are also found percent-encoded or as base64 or hex, as tracking
+  links carry them; of links behind HTML text only the scheme and host are kept.
   (b) A multilingual NER model (`Xenova/distilbert-base-multilingual-cased-ner-hrl`)
   on CPU via transformers.js. Its output has no character offsets, so tokens are
   aligned back to the source text. Chunks are sized by the model's own tokenizer
@@ -116,6 +158,19 @@ Do not expose Postgres or Redis publicly.
 - **Vault.** The per-thread real↔token map is sealed with AES-256-GCM under a
   per-org data key, which is wrapped by a master key from env. Rehydration
   restores exact tokens only, for drafts into the owner's own mailbox.
+- **Models cannot act.** They have no tools. Their answers must match a schema, and
+  anything in them that looks like a phone number or address is removed. Mail is
+  marked as data, so instructions inside it are not followed; if one were, it could
+  only spoil that message's summary or a draft that a person reads first. Bank,
+  card and ID numbers stay hidden in drafts.
+- **People see their own mail.** Postgres itself limits every query of the dashboard
+  to the mailboxes a person owns or was given, whatever their role. Admins get
+  numbers. A reveal is written to the audit log, which the app cannot change.
+- **Mail that cannot be sanitized** is never shown to a cloud model and its text is not
+  stored. If the model that reads mail runs locally, it may still choose a category,
+  a priority and whether a reply is needed. That is all it can return, so nothing of
+  the mail gets out. Otherwise the message is only marked for its owner to read in Gmail.
+- **Real values expire.** They are deleted 30 days after a conversation's last message.
 - **Raw mail stays in memory.** The worker fetches a message, sanitizes it and
   stores the result in one job. Redis holds IDs only, logs hold IDs, counts and
   codes, and a message that cannot be sanitized is stored as `needs_review`
@@ -123,55 +178,43 @@ Do not expose Postgres or Redis publicly.
 
 ## Measured results
 
-Run on 2026-12-25 at commit `e64f7c792ee78d11d322f41f49921f1aacb64994`, detectors
+Run on 2026-12-28 at commit `fae347f1633c17b2beb7bc49bfc47d10e5eef500`, detectors
 patterns + NER, direct identifiers only. Targets: direct recall ≥ 0.99, precision
 ≥ 0.85, no detector errors, tripwires ≤ 1% per language. Values are truncated to
-three decimals.
+three decimals. No run had a detector error, a failed-closed email or a tripwire.
 
-**CI gate** (`pnpm eval:pii:ci`: seed 1, 40 emails per language). Exit 1. In CI
-this is report-only for now: a missed gate shows as a warning, while a crash or a
-failed startup probe (exit 2) still fails the build.
+| Run | Emails per language | en recall | en precision | it recall | it precision | Gate |
+|---|---|---|---|---|---|---|
+| CI gate (`pnpm eval:pii:ci`, seed 1) | 40 | 1.000 (n=121) | 0.950 | 1.000 (n=122) | 0.922 | pass |
+| Held-out, seed 7 | 200 | 0.993 (n=616) | 0.949 | 0.993 (n=619) | 0.928 | pass |
+| Held-out, seed 11 | 200 | 0.993 (n=617) | 0.944 | 0.998 (n=619) | 0.939 | pass |
 
-```
-en  direct  1.000 (n=121)
-en  precision 0.950  failedClosed 0
-en  failures  detector_failed 0  detector_timeout 0  invalid_input 0  tripwire 0/40
-it  direct  0.983 (n=122)
-it  precision 0.948  failedClosed 0
-it  failures  detector_failed 0  detector_timeout 0  invalid_input 0  tripwire 0/40
-FAIL gate missed: it.direct 0.984 < 0.99
-```
+Before the fixes, seed 7 scored 0.982 (en) and 0.978 (it). The fixes were developed on
+seeds 2 to 4. All seeds draw on the same templates and name lists, so the held-out
+runs show new combinations, not new kinds of mail.
 
-**Held-out** (seed 7, 200 emails per language, same detectors). Exit 1:
+What is still missed on seed 7: account numbers without an account keyword (order
+references, "record 086886", "file number 54268256"), which stay out on purpose because
+order and invoice numbers are useful downstream, and 4 of 791 names.
 
-```
-en  direct  0.982 (n=616)
-en  precision 0.956  failedClosed 0
-en  failures  detector_failed 0  detector_timeout 0  invalid_input 0  tripwire 0/200
-it  direct  0.978 (n=619)
-it  precision 0.961  failedClosed 0
-it  failures  detector_failed 0  detector_timeout 0  invalid_input 0  tripwire 0/200
-FAIL gate missed: en.direct 0.982 < 0.99; it.direct 0.979 < 0.99
-```
-
-(The `FAIL` line rounds and the table truncates, so 0.9836 shows as 0.983 in
-the table and 0.984 on the `FAIL` line.)
-
-On the held-out run, the misses are ACCOUNT (en 17/22, it 18/24 caught) and
-PERSON (en 389/395, it 389/396). The ACCOUNT misses are bare digit runs with no
-account keyword next to them, which the latest corpus added on purpose. PERSON
-misses alone are enough to keep recall below 0.99, so the gate is currently red
-in both runs; the detectors have not been tuned to this corpus yet.
+In CI the gate is report-only for now: a missed gate shows as a warning, while a crash
+or a failed startup probe (exit 2) still fails the build.
 
 ## Limitations
 
-- Gmail ingest has only run against a stand-in for Google, not a real mailbox. No
-  speed or latency has been measured.
-- A message stored as `needs_review` cannot be processed again yet.
-- The CI numbers use patterns + NER only. The detectors were tuned while
-  looking at seed 1, so the seed 7 held-out run is the fairer estimate.
-- Without the local LLM stage, PERSON recall is about 0.98 per language (held-out
-  run above). That is below the 0.99 direct target on its own.
+- Nothing has run against real Google, a real Ollama model or a real cloud model yet.
+  No speed has been measured, and there are no numbers for sorting quality. A local
+  model that is too slow for a message sends it to `needs_review`, from where
+  `pnpm mailbox:retry` takes it back.
+- One person belongs to one organization.
+- If the worker dies in the moment between putting a digest into Gmail and noting it,
+  the digest arrives twice.
+- Traces go to an OpenTelemetry server you already have; none is part of `infra/`. They hold no
+  prompts or answers, not even sanitized ones.
+- The numbers use patterns + NER only. The detectors were tuned while looking at
+  seeds 1 to 4, so the held-out runs are the fairer estimate.
+- Some companies with name-like names are masked as people: 11 of 48 company mentions
+  in a 200-email sample, against 3 before. The token can be turned back with the vault.
 - Quasi-identifier and special-category recall have **not** been measured yet:
   the local LLM stage needs Ollama, which was not available here.
 - `DATE_OF_BIRTH` is tokenized as a direct identifier. That is stricter than the
@@ -179,6 +222,9 @@ in both runs; the detectors have not been tuned to this corpus yet.
 - Partial leaks of quasi, special, EMAIL, ADDRESS, URL, IP and DATE_OF_BIRTH
   values are scored by whole-value matching, so a partly surviving value can count as caught. PERSON
   (any name part) and digit-bearing types (any 6-digit run) are scored stricter.
+- Addresses written to be unreadable for machines (`mario at example dot com`), hashed
+  or encrypted ones, and links that the sender broke across lines are not recognized
+  as addresses.
 - The corpus is synthetic (templates plus paraphrases, invented names, fictional
   domains). Real mail will be messier. Phone numbers are random numbers that
   pass libphonenumber validation, not reserved fiction ranges.
@@ -187,9 +233,8 @@ in both runs; the detectors have not been tuned to this corpus yet.
 - `generateSafe` brands only the prompt. Its `system` prompt is plain text and
   must stay constant text, never built from email content.
 
-## Phase plan
+## What is next
 
-Phases 0 to 7 (foundation, PII, Gmail ingest, understand, act, product, deploy,
-client pilot) and their done-when criteria are in section 7 of the
-[design spec](docs/superpowers/specs/2026-12-25-email-intelligence-design.md#7-build-phases).
-The implementation plan for this branch is in `docs/superpowers/plans/`.
+A run on a real mailbox, measured with the dashboard's **Quality check** page, then a
+company pilot. The [design spec](docs/superpowers/specs/2026-12-25-email-intelligence-design.md#7-build-phases)
+lists when each phase counts as done. Later: Outlook, webhooks, attachments.

@@ -1,0 +1,3 @@
+ALTER TABLE "insights" DROP CONSTRAINT "insights_status_check";--> statement-breakpoint
+ALTER TABLE "insights" ADD CONSTRAINT "insights_sorted_has_no_text_check" CHECK ("insights"."status" <> 'sorted' or (num_nonnulls("insights"."summary", "insights"."action_items", "insights"."deadlines") = 0 and num_nulls("insights"."category", "insights"."priority", "insights"."needs_reply", "insights"."confidence") = 0));--> statement-breakpoint
+ALTER TABLE "insights" ADD CONSTRAINT "insights_status_check" CHECK ("insights"."status" in ('ok', 'sorted', 'needs_review'));

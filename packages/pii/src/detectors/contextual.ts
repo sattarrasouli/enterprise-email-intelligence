@@ -1,7 +1,7 @@
 import type { Detection } from "@eei/core";
 import { generateLocal, type LocalModel } from "@eei/llm";
 import type { Detector } from "../detector.js";
-import { chunkText } from "./chunk.js";
+import { contextualChunks } from "./chunk.js";
 import { buildContextualPrompt, CONTEXTUAL_SYSTEM, contextualSchema } from "./contextual-prompt.js";
 
 const SCORE = 0.8;
@@ -30,7 +30,7 @@ export function createContextualDetector(model: LocalModel): Detector {
       if (signal.aborted) throw abortError();
       const seen = new Set<string>();
       const out: Detection[] = [];
-      for (const chunk of chunkText(text, 6000, 200)) {
+      for (const chunk of contextualChunks(text)) {
         if (signal.aborted) throw abortError();
         const { items } = await generateLocal(
           model,
