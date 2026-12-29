@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { exportMessages, getDataKey, listMailboxes, listOwnedMailboxes, type User, withUser, writeAudit } from "@eei/db";
+import { exportMessages, getDataKey, getOrgSettings, listMailboxes, listOwnedMailboxes, type User, withOrg, withUser, writeAudit } from "@eei/db";
 import { z } from "zod";
 import { endSession } from "../auth.js";
 import { type ApiDeps, requireUser, type Routes } from "../context.js";
@@ -11,8 +11,9 @@ const EXPORT_PAGE = 200;
 
 export const accountRoutes: Routes = (app, deps) => {
   app.get("/api/me", async (request) => {
-    const { userId, email, role } = requireUser(request);
-    return { userId, email, role };
+    const { orgId, userId, email, role } = requireUser(request);
+    const { categories } = await withOrg(deps.db, orgId, getOrgSettings);
+    return { userId, email, role, categories: categories.map(({ id, name }) => ({ id, name })) };
   });
 
   /** Everything held about the person, with real values, as one JSON object per line. */

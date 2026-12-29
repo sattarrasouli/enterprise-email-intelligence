@@ -6,7 +6,7 @@ import { ApiError, forbidden } from "./errors.js";
 
 export interface ApiDeps {
   db: Db;
-  config: Pick<ApiConfig, "masterKey" | "webOrigin" | "gmailActions">;
+  config: Pick<ApiConfig, "masterKey" | "webOrigin" | "gmailActions" | "models">;
   google: GoogleWebAuth;
   clientFor(refreshToken: string): Pick<GmailClient, "getProfile">;
   log(entry: RequestLog): void;

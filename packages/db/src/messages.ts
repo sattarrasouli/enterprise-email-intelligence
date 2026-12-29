@@ -1,8 +1,8 @@
-import type { SanitizedEmail } from "@eei/core";
+import type { Priority, SanitizedEmail, SortOutput } from "@eei/core";
 import { and, eq, sql } from "drizzle-orm";
 import type { OrgTx } from "./client.js";
 import { removePending } from "./pending.js";
-import { messages, pendingMessages, type ReviewReason } from "./schema.js";
+import { insights, messages, pendingMessages, type ReviewReason } from "./schema.js";
 
 // Lock order: everything that stores a message or takes it back takes its pending row first and the
 // message row second, so two transactions on the same message wait for each other instead of deadlocking.
@@ -83,12 +83,15 @@ export async function insertSanitized(tx: OrgTx, email: SanitizedEmail, contentH
     .onConflictDoNothing({ target: [messages.mailboxId, messages.providerMessageId] });
 }
 
-export type NeedsReview = { mailboxId: string; messageId: string; threadId?: string; reason: ReviewReason };
+export type NeedsReview = { mailboxId: string; messageId: string; threadId?: string; reason: ReviewReason;
+  /** How a local model sorted it. */
+  sorted?: { model: string; output: SortOutput };
+};
 
 /** Records that a message could not be sanitized. Never takes any content. No longer pending afterwards. */
 export async function insertNeedsReview(tx: OrgTx, input: NeedsReview): Promise<void> {
   await removePending(tx, input.mailboxId, input.messageId);
-  await tx
+  const [row] = await tx
     .insert(messages)
     .values({
       mailboxId: input.mailboxId,
@@ -97,7 +100,14 @@ export async function insertNeedsReview(tx: OrgTx, input: NeedsReview): Promise<
       status: "needs_review",
       reviewReason: input.reason,
     })
-    .onConflictDoNothing({ target: [messages.mailboxId, messages.providerMessageId] });
+    .onConflictDoNothing({ target: [messages.mailboxId, messages.providerMessageId] })
+    .returning({ id: messages.id });
+  if (!row || !input.sorted) return;
+  const { category, priority, needsReply, confidence } = input.sorted.output;
+  await tx.insert(insights).values({
+    messageId: row.id, mailboxId: input.mailboxId, status: "sorted", model: input.sorted.model,
+    category, priority: priority as Priority, needsReply, confidence,
+  });
 }
 
 /**

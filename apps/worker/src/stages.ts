@@ -1,7 +1,8 @@
 import type { GmailClient } from "@eei/connectors";
 import type { AppConfig } from "@eei/core";
 import type { Db, MailboxRef } from "@eei/db";
-import type { ModelRegistry, ResolvedModel } from "@eei/llm";
+import { type OrgChoices, readChoices, type StageModels } from "./choices.js";
+import type { ModelRegistry } from "@eei/llm";
 import { actOnMessage, queueUnacted } from "./act.js";
 import { analyzeMessage, queueUnanalyzed } from "./analyze.js";
 import { runDigest } from "./digest.js";
@@ -23,12 +24,6 @@ export interface StagesOptions {
   now(): Date;
 }
 
-export interface StageModels {
-  analyze?: ResolvedModel;
-  /** Writes replies and the opening of the digest. */
-  draft?: ResolvedModel;
-}
-
 /** Everything that happens to a message after it was stored. */
 export interface Stages {
   onStored(job: MessageJob): void;
@@ -41,6 +36,7 @@ export function resolveModels(registry: ModelRegistry, llm: AppConfig["llm"]): S
   return {
     ...(llm.analyze !== undefined && { analyze: registry.resolve(llm.analyze) }),
     ...(llm.draft !== undefined && { draft: registry.resolve(llm.draft) }),
+    choices: llm.choices.map((id) => registry.resolve(id)),
   };
 }
 
@@ -71,6 +67,7 @@ export function startStages(options: StagesOptions): Stages {
     timeoutMs: llm.timeoutMs,
     defaultPhoneCountry: pii.defaultPhoneCountry,
   };
+  const choicesOf = (orgId: string): Promise<OrgChoices> => readChoices(db, orgId, models, pii.defaultPhoneCountry);
   // Acting follows from the insights, so without a model for them there is nothing to do.
   const acts = config.gmailActions && analyze !== undefined;
   const actWorker =
@@ -78,7 +75,7 @@ export function startStages(options: StagesOptions): Stages {
     startMessageWorker({
       ...shared,
       queueName: ACT_QUEUE,
-      run: (job) => actOnMessage({ ...taskDeps, draftModel: models.draft }, job),
+      run: async (job) => actOnMessage({ ...taskDeps, draftModel: (await choicesOf(job.orgId)).draft }, job),
     });
 
   /** Mailboxes whose digest is being written, which can take longer than a sync interval. */
@@ -88,7 +85,8 @@ export function startStages(options: StagesOptions): Stages {
     if (digesting.has(mailboxId)) return;
     digesting.add(mailboxId);
     try {
-      const outcome = await runDigest({ ...taskDeps, model: models.draft ?? analyze, deliver: acts }, ref);
+      const { analyze: reader, draft: writer, categories } = await choicesOf(ref.orgId);
+      const outcome = await runDigest({ ...taskDeps, model: writer ?? reader, categories, deliver: acts }, ref);
       if (outcome !== "not_due") logger.info({ job: "digest", mailboxId, outcome });
     } finally {
       digesting.delete(mailboxId);
@@ -100,7 +98,10 @@ export function startStages(options: StagesOptions): Stages {
     startMessageWorker({
       ...shared,
       queueName: ANALYZE_QUEUE,
-      run: (job) => analyzeMessage({ ...taskDeps, model: analyze }, job),
+      run: async (job) => {
+        const { analyze: model = analyze, categories } = await choicesOf(job.orgId);
+        return analyzeMessage({ ...taskDeps, model, categories }, job);
+      },
       onDone: (job, outcome) => {
         if (acts && outcome !== "skipped") inBackground(ACT_QUEUE, job.mailboxId, queues.enqueueAct([job]));
       },

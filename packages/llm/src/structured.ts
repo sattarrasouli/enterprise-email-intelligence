@@ -71,8 +71,9 @@ export function generateLocal<T>(
   system: string,
   prompt: string,
   signal?: AbortSignal,
+  onUsage?: OnUsage,
 ): Promise<T> {
-  return generate(m, schema, system, prompt, signal);
+  return generate(m, schema, system, prompt, signal, onUsage);
 }
 
 /** Any model, but the prompt must be sanitized. */

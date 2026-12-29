@@ -1,4 +1,4 @@
-import { CATEGORIES } from "@eei/core";
+import { CategorySchema } from "@eei/core";
 import { findDigest, getDataKey, getMessage, listDigests, listMessages, openDigest, withUser, writeAudit } from "@eei/db";
 import { rehydrate } from "@eei/pii";
 import { z } from "zod";
@@ -21,7 +21,7 @@ const CursorSchema = z
 
 const ListQuery = z.object({
   mailboxId: z.uuid().optional(),
-  category: z.enum(CATEGORIES).optional(),
+  category: CategorySchema.optional(),
   priority: z.coerce.number().int().min(1).max(4).optional(),
   needsReply: z.enum(["true", "false"]).transform((v) => v === "true").optional(),
   after: CursorSchema.optional(),

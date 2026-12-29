@@ -4,6 +4,7 @@ import { endsInReview, type IngestDeps, ingestMessage, type IngestOutcome } from
 import type { Logger } from "./log.js";
 import { DEFAULT_PREFIX, INGEST_QUEUE, type IngestJob, IngestJobSchema } from "./queues.js";
 import { toSafeError } from "./safe-error.js";
+import { jobAttributes, traced } from "./tracing.js";
 
 export interface IngestWorkerOptions extends IngestDeps {
   redisUrl: string;
@@ -34,7 +35,11 @@ export function startIngestWorker(options: IngestWorkerOptions): IngestWorker {
       try {
         const data = IngestJobSchema.parse(job.data);
         const isLast = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
-        const outcome = await ingestMessage(deps, data, { isLast });
+        const outcome = await traced(JOB, jobAttributes(data), async (span) => {
+          const result = await ingestMessage(deps, data, { isLast });
+          span.setAttribute("eei.outcome", result);
+          return result;
+        });
         logger.info({ ...data, job: JOB, outcome, ms: Date.now() - startedAt });
         if (outcome === "stored") onStored?.(data);
         return outcome;

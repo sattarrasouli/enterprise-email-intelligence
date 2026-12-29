@@ -1,5 +1,5 @@
 import { composeMessage, type ReplyHeaders } from "@eei/connectors";
-import type { Category, EntityType, OrgSettings, Priority } from "@eei/core";
+import { CATEGORY_NAMES, type Category, type EntityType, type OrgSettings, type Priority } from "@eei/core";
 import {
   type ActionInput,
   countFailedRuns,
@@ -38,31 +38,23 @@ const MAX_DRAFT_AGE_MS = 7 * 24 * 3_600_000;
 /** Stay tokens in a draft: a stranger's mail could ask the model to repeat them. */
 const NEVER_IN_DRAFTS: readonly EntityType[] = ["IBAN", "CARD", "ACCOUNT", "GOV_ID", "DATE_OF_BIRTH"];
 
-const CATEGORY_LABELS: Record<Category, string> = {
-  customer_request: "Customer request",
-  sales: "Sales",
-  billing: "Billing",
-  scheduling: "Scheduling",
-  legal: "Legal",
-  recruiting: "Recruiting",
-  internal: "Internal",
-  notification: "Notification",
-  newsletter: "Newsletter",
-  personal: "Personal",
-  other: "Other",
-};
 /** The rest needs no label of its own. */
 const PRIORITY_LABELS: Partial<Record<Priority, string>> = { 1: "Today", 2: "This week" };
 
-export function labelNames(input: ActionInput, prefix: string): string[] {
-  const names = input.needsReview
-    ? ["Needs review"]
-    : [
-        input.category && CATEGORY_LABELS[input.category],
-        input.priority && PRIORITY_LABELS[input.priority],
-        input.needsReply && "Needs reply",
-      ].filter((name) => typeof name === "string");
-  return names.map((name) => `${prefix}/${name}`);
+/** Undefined for a category that the org has removed since. */
+const categoryName = (category: Category, settings: OrgSettings): string | undefined =>
+  settings.categories.find((c) => c.id === category)?.name ??
+  (Object.hasOwn(CATEGORY_NAMES, category) ? CATEGORY_NAMES[category as keyof typeof CATEGORY_NAMES] : undefined);
+
+export function labelNames(input: ActionInput, settings: OrgSettings): string[] {
+  return [
+    input.needsReview && "Needs review",
+    input.category && categoryName(input.category, settings),
+    input.priority && PRIORITY_LABELS[input.priority],
+    input.needsReply && "Needs reply",
+  ]
+    .filter((name) => typeof name === "string")
+    .map((name) => `${settings.labelPrefix}/${name}`);
 }
 
 /** Labels one message in Gmail and drafts a reply if it needs one. Rejects only with a `SafeError`: try again. */
@@ -96,7 +88,7 @@ async function applyLabels(
 ): Promise<boolean> {
   try {
     await withGmail(deps, job, mailbox, async (gmail) => {
-      await gmail.addLabels(job.messageId, await gmail.ensureLabels(labelNames(input, settings.labelPrefix)));
+      await gmail.addLabels(job.messageId, await gmail.ensureLabels(labelNames(input, settings)));
     });
     return true;
   } catch (error) {

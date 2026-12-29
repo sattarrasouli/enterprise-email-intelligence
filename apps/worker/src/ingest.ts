@@ -20,6 +20,7 @@ import {
 import type { Sanitizer } from "@eei/pii";
 import type { IngestJob } from "./queues.js";
 import { SafeError, type SafeErrorCode, toSafeError } from "./safe-error.js";
+import type { Sorted, Sorter } from "./sort.js";
 
 const SKIPPED_LABELS = new Set(["SPAM", "TRASH", "DRAFT", "CHAT", "CATEGORY_PROMOTIONS"]);
 
@@ -33,6 +34,8 @@ export interface IngestDeps {
   masterKey: Buffer;
   clientFor(refreshToken: string): GmailClient;
   sanitizer: Sanitizer;
+  /** Sorts what cannot be sanitized. */
+  sort?: Sorter | undefined;
 }
 
 export type IngestOutcome = "stored" | "needs_review" | "skipped";
@@ -51,6 +54,7 @@ export async function ingestMessage(
   attempt: { isLast: boolean },
 ): Promise<IngestOutcome> {
   let threadId: string | undefined;
+  let email: RawEmail | undefined;
   try {
     const start = await openMailbox(deps, job);
     if (!start) return "skipped";
@@ -66,12 +70,14 @@ export async function ingestMessage(
     }
     threadId = message.threadId;
 
-    await sanitizeAndStore(deps, job, await parseGmailMessage(job.mailboxId, message), start.dataKey);
+    email = await parseGmailMessage(job.mailboxId, message);
+    await sanitizeAndStore(deps, job, email, start.dataKey);
     return "stored";
   } catch (error) {
     const safe = toSafeError(error);
     if (!endsInReview(safe.code) || !(attempt.isLast || NOT_RETRIED.has(safe.code))) throw safe;
-    await storeNeedsReview(deps.db, job, reviewReason(safe.code), threadId);
+    const sorted = email && (await deps.sort?.(job.orgId, email));
+    await storeNeedsReview(deps.db, job, { reason: reviewReason(safe.code), threadId, sorted });
     return "needs_review";
   }
 }
@@ -80,12 +86,13 @@ export async function ingestMessage(
 async function storeNeedsReview(
   db: Db,
   { orgId, mailboxId, messageId }: IngestJob,
-  reason: ReviewReason,
-  threadId?: string,
+  { reason, threadId, sorted }: { reason: ReviewReason; threadId: string | undefined; sorted: Sorted | null | undefined },
 ): Promise<void> {
   try {
     await withOrg(db, orgId, (tx) =>
-      insertNeedsReview(tx, { mailboxId, messageId, reason, ...(threadId !== undefined && { threadId }) }),
+      insertNeedsReview(tx, {
+        mailboxId, messageId, reason, ...(threadId !== undefined && { threadId }), ...(sorted && { sorted }),
+      }),
     );
   } catch (error) {
     throw toSafeError(error);

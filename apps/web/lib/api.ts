@@ -1,7 +1,8 @@
-import type { Category, MailboxSettings, OrgSettings } from "@eei/core";
+import type { Category, CustomCategory, MailboxSettings, OrgSettings } from "@eei/core";
 
 export type Role = "owner" | "admin" | "member";
-export type Me = { userId: string; email: string; role: Role };
+export type OwnCategory = Pick<CustomCategory, "id" | "name">;
+export type Me = { userId: string; email: string; role: Role; categories: OwnCategory[] };
 export type Mailbox = {
   mailboxId: string;
   email: string;
@@ -45,6 +46,8 @@ export type Digest = {
 export type Person = { userId: string; email: string; role: Role; signedIn: boolean; mailboxes: number };
 export type Org = {
   settings: OrgSettings;
+  /** What the server is set to, and what may be chosen instead. */
+  models: { analyze: string | null; draft: string | null; choices: string[] };
   people: Person[];
   mailboxes: {
     mailboxId: string;

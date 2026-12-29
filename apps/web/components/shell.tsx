@@ -7,6 +7,9 @@ import { useData } from "../lib/hooks";
 import { Failure, Loading } from "./ui";
 
 const MeContext = createContext<Me | null>(null);
+const ReloadContext = createContext<() => Promise<void>>(async () => {});
+/** Loads again what `useMe` gives. */
+export const useReloadMe = () => useContext(ReloadContext);
 export function useMe(): Me {
   const me = useContext(MeContext);
   if (!me) throw new Error("useMe outside Shell");
@@ -49,7 +52,7 @@ function SignIn() {
 }
 
 export function Shell({ children }: { children: ReactNode }) {
-  const { data: me, error } = useData<Me>("/me");
+  const { data: me, error, reload } = useData<Me>("/me");
   const pathname = usePathname();
   if (error === "signed_out") return <SignIn />;
   if (!me) return <main className="sign-in">{error ? <Failure code={error} /> : <Loading />}</main>;
@@ -63,7 +66,7 @@ export function Shell({ children }: { children: ReactNode }) {
     window.location.assign("/");
   };
   return (
-    <MeContext value={me}>
+    <ReloadContext value={reload}><MeContext value={me}>
       <div className="frame">
         <aside>
           <p className="brand">Email intelligence</p>
@@ -81,6 +84,6 @@ export function Shell({ children }: { children: ReactNode }) {
           {children}
         </main>
       </div>
-    </MeContext>
+    </MeContext></ReloadContext>
   );
 }

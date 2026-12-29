@@ -11,6 +11,8 @@ export interface WorkerConfig extends AppConfig {
   ingestConcurrency: number;
   /** Label mail, draft replies and insert the digest. Mailboxes connected while this is off can only be read. */
   gmailActions: boolean;
+  /** Send traces to the OpenTelemetry endpoint, which the exporter reads from the environment itself. */
+  tracing?: true;
   /** Absent when mailboxes are only polled. */
   pubsub?: { topic: string; subscription: string };
 }
@@ -26,6 +28,7 @@ const WorkerEnvSchema = z.object({
   SYNC_INTERVAL_MS: positiveInt.default(120_000),
   INGEST_CONCURRENCY: positiveInt.default(2),
   GMAIL_ACTIONS: z.enum(["on", "off"]).default("off"),
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.url({ protocol: /^https?$/ }).optional(),
   PUBSUB_TOPIC: z.string().optional(),
   PUBSUB_SUBSCRIPTION: z.string().optional(),
 });
@@ -63,6 +66,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
     syncIntervalMs: e.SYNC_INTERVAL_MS,
     ingestConcurrency: e.INGEST_CONCURRENCY,
     gmailActions: e.GMAIL_ACTIONS === "on",
+    ...(e.OTEL_EXPORTER_OTLP_ENDPOINT && { tracing: true as const }),
     ...(e.PUBSUB_TOPIC &&
       e.PUBSUB_SUBSCRIPTION && { pubsub: { topic: e.PUBSUB_TOPIC, subscription: e.PUBSUB_SUBSCRIPTION } }),
   };

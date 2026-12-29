@@ -1,8 +1,9 @@
 import { markSanitized } from "@eei/core/internal";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
-import type { ResolvedModel } from "./locality.js";
-import { analyzeEmail, draftReply, type PromptEmail, writeDigest } from "./tasks.js";
+import { asLocal, type ResolvedModel } from "./locality.js";
+import { analyzeEmail, draftReply, type PromptEmail, sortRawEmail, writeDigest } from "./tasks.js";
+import { fakeModel } from "./testing.js";
 
 const usage = {
   inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
@@ -64,5 +65,23 @@ describe("model tasks", () => {
     const { mock, model } = modelReturning({ overview: "Paga oggi." });
     expect(await writeDigest(model, [note], "it")).toBe("Paga oggi.");
     expect(JSON.stringify(mock.doGenerateCalls[0]!.prompt)).toContain("Italian");
+  });
+});
+
+describe("an org's own categories", () => {
+  const categories = [{ id: "x_visits" as const, name: markSanitized("Site visits"), description: markSanitized("Technicians on the road") }];
+  const choice = { category: "x_visits", priority: 2, needsReply: false, confidence: 1 };
+
+  it("are offered to the model and accepted only if they exist", async () => {
+    const model = fakeModel(() => ({ ...choice, summary: "s", actionItems: [], deadlines: [] }));
+    expect(await analyzeEmail(model, email("x"), [], { categories })).toMatchObject({ category: "x_visits" });
+    expect(model.prompts[0]).toContain("x_visits (Site visits: Technicians on the road)");
+    await expect(analyzeEmail(model, email("x"), [])).rejects.toThrow(/structured output/);
+  });
+
+  it("also sort mail with personal data, on local models only and without any text in the answer", async () => {
+    const model = fakeModel(() => ({ ...choice, summary: "Marco Rossi wrote" }), { locality: "local" });
+    expect(asLocal(fakeModel(() => choice))).toBeNull();
+    expect(await sortRawEmail(asLocal(model)!, { subject: "Hi", text: "Marco Rossi here" }, { categories })).toEqual(choice);
   });
 });

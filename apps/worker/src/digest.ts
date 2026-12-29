@@ -12,7 +12,7 @@ import {
   openDigest,
   withOrg,
 } from "@eei/db";
-import { type DigestNote, type ResolvedModel, writeDigest } from "@eei/llm";
+import { type CategoryHint, type DigestNote, type ResolvedModel, writeDigest } from "@eei/llm";
 import { checkGenerated, rehydrate, retoken, ThreadTokens } from "@eei/pii";
 import { type AccessDeps, type OpenedMailbox, openActiveMailbox, withGmail } from "./mailbox-access.js";
 import { type ModelTaskDeps, runModelTask } from "./model-task.js";
@@ -21,6 +21,7 @@ import { toSafeError } from "./safe-error.js";
 export interface DigestDeps extends AccessDeps, ModelTaskDeps {
   /** Writes the opening. Without it, or if it fails, the digest is only the list. */
   model?: ResolvedModel | undefined;
+  categories?: readonly CategoryHint[];
   /** Off: digests are written but not put into the inbox. */
   deliver: boolean;
   defaultPhoneCountry: string;
@@ -105,7 +106,7 @@ async function writeOverview(
   const notes = items.map(
     (item): DigestNote => ({
       priority: item.priority,
-      category: CATEGORY_NOTE[item.category] ?? sanitized`other`,
+      category: CATEGORY_NOTE[item.category] ?? deps.categories?.find((c) => c.id === item.category)?.name ?? sanitized`other`,
       summary: item.summary,
       needsReply: item.needsReply,
     }),

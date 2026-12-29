@@ -9,7 +9,7 @@ import {
   type MailboxRef,
   withOrg,
 } from "@eei/db";
-import { analyzeEmail, type ResolvedModel } from "@eei/llm";
+import { analyzeEmail, type CategoryHint, type ResolvedModel } from "@eei/llm";
 import { checkGenerated } from "@eei/pii";
 import { type ModelTaskDeps, runModelTask } from "./model-task.js";
 import type { MessageJob } from "./queues.js";
@@ -17,6 +17,7 @@ import { toSafeError } from "./safe-error.js";
 
 export interface AnalyzeDeps extends ModelTaskDeps {
   model: ResolvedModel;
+  categories?: readonly CategoryHint[];
   defaultPhoneCountry: string;
 }
 
@@ -49,7 +50,7 @@ export async function analyzeMessage(deps: AnalyzeDeps, job: MessageJob): Promis
       withOrg(deps.db, orgId, (tx) => insertInsight(tx, { ...key, model: deps.model.id }, insight));
     try {
       const output = await runModelTask(deps, { ...key, orgId, task: "analyze" }, deps.model, (options) =>
-        analyzeEmail(deps.model, email, earlier, options),
+        analyzeEmail(deps.model, email, earlier, { ...options, categories: deps.categories ?? [] }),
       );
       await store(toInsight(output, deps.defaultPhoneCountry));
       return "analyzed";

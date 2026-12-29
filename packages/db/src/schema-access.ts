@@ -1,4 +1,4 @@
-import { CATEGORIES, type Priority } from "@eei/core";
+import type { Category, Priority } from "@eei/core";
 import { boolean, check, foreignKey, index, integer, pgTable, primaryKey, smallint, text, unique, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import {
@@ -60,7 +60,7 @@ export const pilotLabels = pgTable(
     messageId: uuid("message_id").primaryKey(),
     orgId: orgId(),
     mailboxId: uuid("mailbox_id").notNull(),
-    category: text("category", { enum: CATEGORIES }).notNull(),
+    category: text("category").$type<Category>().notNull(),
     priority: smallint("priority").$type<Priority>().notNull(),
     needsReply: boolean("needs_reply").notNull(),
     /** Counted in the stored text: names, numbers and addresses; then ages, places, health and the like. */

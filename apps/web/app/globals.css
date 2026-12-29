@@ -61,6 +61,9 @@ main { min-width: 0; }
 .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
 .field { display: grid; gap: 0.25rem; justify-items: start; font-weight: 600; }
 .field input, .field select { font-weight: 400; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+legend { font-weight: 600; padding: 0; margin-bottom: 0.25rem; }
+.wide { width: min(26rem, 80vw); }
 .check { display: flex; gap: 0.6rem; align-items: start; max-width: 60ch; }
 .entry { border-top: 1px solid var(--rule); padding-top: 1.25rem; display: grid; gap: 1rem; justify-items: start; }
 

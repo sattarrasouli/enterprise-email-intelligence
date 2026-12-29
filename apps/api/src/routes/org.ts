@@ -18,7 +18,7 @@ function checkRoleChange(actor: User, from: Role | null, to: Role | null): void 
 }
 
 export const orgRoutes: Routes = (app, deps) => {
-  const { db } = deps;
+  const { db, config } = deps;
 
   app.get("/api/org", async (request) => {
     const { orgId } = requireAdmin(request);
@@ -26,12 +26,16 @@ export const orgRoutes: Routes = (app, deps) => {
       settings: await getOrgSettings(tx),
       people: await listUsers(tx),
       mailboxes: await mailboxHealth(tx),
+      models: config.models,
     }));
   });
 
   app.put("/api/org/settings", async (request) => {
     const { orgId, userId } = requireAdmin(request);
     const settings = parse(OrgSettingsSchema, request.body);
+    for (const id of Object.values(settings.models)) {
+      if (id !== null && !config.models.choices.includes(id)) throw new ApiError(400, "invalid_input");
+    }
     await withOrg(db, orgId, async (tx) => {
       await saveOrgSettings(tx, settings);
       await writeAudit(tx, { action: "org.settings_changed", subjectId: orgId, actorId: userId });

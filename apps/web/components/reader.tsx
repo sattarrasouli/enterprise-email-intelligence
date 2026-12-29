@@ -1,14 +1,16 @@
 "use client";
 import { useState } from "react";
 import { api, type MessageDetail, type Revealed } from "../lib/api";
-import { CATEGORY_NAMES, fullTime, PRIORITY_NAMES } from "../lib/format";
+import { categoryName, fullTime, PRIORITY_NAMES } from "../lib/format";
 import { useAction, useData } from "../lib/hooks";
+import { useMe } from "./shell";
 import { Failure, Loading, Sealed } from "./ui";
 
 export function Reader({ id, emailOf, onBack }: { id: string; emailOf(mailboxId: string): string | undefined; onBack(): void }) {
   const { data, error } = useData<{ message: MessageDetail }>(`/messages/${id}`);
   const [revealed, setRevealed] = useState<Revealed>();
   const action = useAction();
+  const { categories } = useMe();
   if (error) return <Failure code={error} />;
   if (!data) return <Loading />;
 
@@ -28,7 +30,7 @@ export function Reader({ id, emailOf, onBack }: { id: string; emailOf(mailboxId:
           {fullTime(m.at)}
         </p>
       </header>
-      {!isSealed && <p>Its personal data could not be hidden safely, so nothing from it was stored or shown to a model.</p>}
+      {!isSealed && <p>Its personal data could not be hidden safely, so nothing it says was stored{m.category ? ". A model on your own server sorted it" : " or shown to a model"}. Read it in Gmail.</p>}
       <div className="tools">
         {isSealed && (revealed ? (
           <button className="plain" onClick={() => setRevealed(undefined)}>Hide personal data</button>
@@ -40,12 +42,11 @@ export function Reader({ id, emailOf, onBack }: { id: string; emailOf(mailboxId:
       </div>
       <Failure code={action.error} />
       {revealed && !revealed.complete && <p className="quiet">This message holds no hidden values, or they have been deleted after the retention time.</p>}
-      {m.summary && (
+      {m.category && (
         <dl className="facts">
-          <dt>Summary</dt>
-          <dd><Sealed text={m.summary} revealed={revealed?.summary} /></dd>
+          {m.summary && <><dt>Summary</dt><dd><Sealed text={m.summary} revealed={revealed?.summary} /></dd></>}
           {m.priority && <><dt>Priority</dt><dd className={m.priority === 1 ? "urgent" : undefined}>{PRIORITY_NAMES[m.priority]}</dd></>}
-          {m.category && <><dt>Category</dt><dd>{CATEGORY_NAMES[m.category]}</dd></>}
+          {m.category && <><dt>Category</dt><dd>{categoryName(m.category, categories)}</dd></>}
           <dt>Reply</dt>
           <dd>{!m.needsReply ? "Not needed" : m.draftStatus === "created" ? "Needed. A draft is waiting in Gmail." : "Needed"}</dd>
           {!!m.actionItems?.length && (

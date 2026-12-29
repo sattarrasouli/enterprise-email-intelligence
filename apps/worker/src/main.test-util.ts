@@ -126,7 +126,7 @@ export class FakeSubscription extends EventEmitter implements PullSubscription {
 
 export function workerConfig(o: { databaseUrl: string; redisUrl: string; masterKey?: Buffer }): WorkerConfig {
   return {
-    llm: { sanitize: "ollama:llama3.2:3b", prices: {}, timeoutMs: 5000 },
+    llm: { sanitize: "ollama:llama3.2:3b", choices: [], prices: {}, timeoutMs: 5000 },
     ollama: { baseURL: "http://localhost:11434" },
     compat: [],
     vault: { masterKey: o.masterKey ?? randomBytes(32) },

@@ -92,7 +92,7 @@ describe.skipIf(skipDbTests)("API", () => {
     db = test.db;
     app = await buildApp({
       db, google,
-      config: { masterKey, webOrigin: ORIGIN, gmailActions: false },
+      config: { masterKey, webOrigin: ORIGIN, gmailActions: false, models: { analyze: "ollama:a", draft: null, choices: ["ollama:a", "ollama:b"] } },
       clientFor: () => ({ getProfile: async () => ({ email: account, historyId: "1" }) }),
       log: (entry) => logs.push(entry),
     });
@@ -186,6 +186,19 @@ describe.skipIf(skipDbTests)("API", () => {
     expect((await bruno.send("DELETE", `/mailboxes/${mailboxId}`)).statusCode).toBe(403);
     expect((await bruno.send("POST", `/mailboxes/${mailboxId}/grants`, { email: mail("carla") })).statusCode).toBe(403);
     expect(await bruno.consentTo("/mailboxes/connect", mail("ada"))).toBe(`${ORIGIN}/mailboxes?error=mailbox_taken`);
+  });
+
+  it("lets admins add categories and choose among the offered models", async () => {
+    const { ada, id } = await adaWithMail();
+    const settings = { categories: [{ id: "x_visits", name: "Site visits" }], models: { analyze: "ollama:b", draft: null } };
+    expect((await ada.send("PUT", "/org/settings", { ...settings, models: { analyze: "ollama:c", draft: null } })).statusCode).toBe(400);
+    expect((await ada.send("PUT", "/org/settings", settings)).statusCode).toBe(200);
+    expect((await ada.get("/org")).json()).toMatchObject({ settings, models: { analyze: "ollama:a", choices: ["ollama:a", "ollama:b"] } });
+    expect((await ada.get("/me")).json()).toMatchObject({ categories: [{ id: "x_visits", name: "Site visits" }] });
+    const label = { category: "x_visits", priority: 1, needsReply: true, missedDirect: 0, missedOther: 0, hiddenWrongly: 0 };
+    expect((await ada.send("PUT", `/messages/${id}/label`, label)).statusCode).toBe(200);
+    expect((await ada.get("/messages?category=x_visits")).json()).toMatchObject({ messages: [] });
+    expect((await ada.get("/messages?category=nonsense")).statusCode).toBe(400);
   });
 
   it("measures quality from labels, showing admins only totals", async () => {

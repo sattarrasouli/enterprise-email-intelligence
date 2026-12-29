@@ -2,6 +2,7 @@ import { type Job, Worker } from "bullmq";
 import type { Logger } from "./log.js";
 import { IngestJobSchema, type MessageJob } from "./queues.js";
 import { toSafeError } from "./safe-error.js";
+import { jobAttributes, traced } from "./tracing.js";
 
 export interface MessageWorkerOptions<Outcome extends string> {
   queueName: string;
@@ -25,7 +26,11 @@ export function startMessageWorker<Outcome extends string>(o: MessageWorkerOptio
       const startedAt = Date.now();
       try {
         const data = IngestJobSchema.parse(job.data);
-        const outcome = await o.run(data);
+        const outcome = await traced(queueName, jobAttributes(data), async (span) => {
+          const result = await o.run(data);
+          span.setAttribute("eei.outcome", result);
+          return result;
+        });
         logger.info({ ...data, job: queueName, outcome, ms: Date.now() - startedAt });
         o.onDone?.(data, outcome);
         return outcome;

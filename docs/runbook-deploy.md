@@ -30,6 +30,10 @@ Fill in `.env`. **Keep a copy of `VAULT_MASTER_KEY` outside the server, and not 
 
 Choose the models: `LLM_ANALYZE` and `LLM_DRAFT` only ever see sanitized text. If no mail text may leave the company even so, use `ollama:<model>` for both. DeepSeek's API is run from China; some companies rule that out.
 
+`LLM_CHOICES` lists the models that admins may switch to in the dashboard. Mail that cannot be sanitized is never shown to a cloud model; if the chosen reading model runs here (`ollama:`), it sorts such mail too, without storing any of its text.
+
+To follow single steps, set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` to an OpenTelemetry server, for example your own Langfuse. It gets IDs, codes, timings and token counts, never text.
+
 ## 3. Start
 
 ```bash

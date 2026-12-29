@@ -15,7 +15,10 @@ import { createLogger, type Logger } from "./log.js";
 import { createWatches, startPush } from "./push.js";
 import { createQueues, DEFAULT_PREFIX } from "./queues.js";
 import { startRetention } from "./retention.js";
-import { resolveModels, type StageModels, startStages } from "./stages.js";
+import type { StageModels } from "./choices.js";
+import { createSorter } from "./sort.js";
+import { resolveModels, startStages } from "./stages.js";
+import { startTracing } from "./tracing.js";
 import { describeError, openDatabase, UserError } from "./startup.js";
 import { scheduleSyncs, startSyncWorker, type SyncWorker, watchSchedule } from "./sync-worker.js";
 import { withTimeout } from "./timeout.js";
@@ -84,6 +87,13 @@ export async function startWorker(
   const ingest = startIngestWorker({
     ...shared,
     sanitizer: createSanitizer(detectors, config.pii),
+    sort: createSorter({
+      db,
+      models,
+      prices: config.llm.prices,
+      timeoutMs: config.llm.timeoutMs,
+      defaultPhoneCountry: config.pii.defaultPhoneCountry,
+    }),
     concurrency: config.ingestConcurrency,
     onStored: stages.onStored,
   });
@@ -157,7 +167,9 @@ async function run(): Promise<void> {
   });
 
   try {
-    const worker = await startWorker(loadWorkerConfig(process.env), { logger });
+    const config = loadWorkerConfig(process.env);
+    const tracing = config.tracing ? startTracing() : undefined;
+    const worker = await startWorker(config, { logger });
     let stopping = false;
     const shutDown = () => {
       if (stopping) return;
@@ -167,7 +179,7 @@ async function run(): Promise<void> {
         logger.error({ job: "worker", outcome: "stop_timeout" });
         process.exit(1);
       }, STOP_TIMEOUT_MS);
-      worker.stop().then(
+      worker.stop().finally(() => tracing?.stop()).then(
         () => process.exit(0),
         () => process.exit(1),
       );

@@ -4,12 +4,14 @@ import { useState } from "react";
 import { Reader } from "../components/reader";
 import { Failure, Loading, Sealed } from "../components/ui";
 import { api, type Mailbox, type Message } from "../lib/api";
-import { CATEGORY_NAMES, PRIORITY_NAMES, when } from "../lib/format";
+import { useMe } from "../components/shell";
+import { categoryList, PRIORITY_NAMES, when } from "../lib/format";
 import { useAction, useData } from "../lib/hooks";
 
 type PageOf = { messages: Message[]; next: string | null };
 
 export default function Inbox() {
+  const { categories } = useMe();
   const { data: boxes } = useData<{ mailboxes: Mailbox[] }>("/mailboxes");
   const [filter, setFilter] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string>();
@@ -43,7 +45,7 @@ export default function Inbox() {
           </select>
           <select aria-label="Category" value={filter.category ?? ""} onChange={set("category")}>
             <option value="">Any category</option>
-            {Object.entries(CATEGORY_NAMES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+            {categoryList(categories).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
           <select aria-label="Reply" value={filter.needsReply ?? ""} onChange={set("needsReply")}>
             <option value="">With or without reply</option>

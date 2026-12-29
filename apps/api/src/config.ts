@@ -1,4 +1,4 @@
-import { ConfigError, MasterKeySchema } from "@eei/core";
+import { ConfigError, MasterKeySchema, ModelIdSchema, ModelListSchema } from "@eei/core";
 import { z } from "zod";
 
 export interface ApiConfig {
@@ -11,6 +11,8 @@ export interface ApiConfig {
   port: number;
   /** Must match the worker: decides what a connecting owner is asked for. */
   gmailActions: boolean;
+  /** The worker's settings, to show and to choose from. */
+  models: { analyze: string | null; draft: string | null; choices: string[] };
 }
 
 const EnvSchema = z.object({
@@ -22,6 +24,9 @@ const EnvSchema = z.object({
   API_HOST: z.string().default("127.0.0.1"),
   API_PORT: z.coerce.number().int().min(0).max(65535).default(4000),
   GMAIL_ACTIONS: z.enum(["on", "off"]).default("off"),
+  LLM_ANALYZE: ModelIdSchema.optional(),
+  LLM_DRAFT: ModelIdSchema.optional(),
+  LLM_CHOICES: ModelListSchema.default([]),
 });
 
 /** Throws a ConfigError naming every invalid variable; values never appear in it. */
@@ -38,5 +43,6 @@ export function loadApiConfig(env: Record<string, string | undefined>): ApiConfi
     host: e.API_HOST,
     port: e.API_PORT,
     gmailActions: e.GMAIL_ACTIONS === "on",
+    models: { analyze: e.LLM_ANALYZE ?? null, draft: e.LLM_DRAFT ?? null, choices: e.LLM_CHOICES },
   };
 }

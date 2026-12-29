@@ -111,6 +111,9 @@ pnpm api                        # in one terminal
 pnpm web                        # in another, then open http://localhost:3000
 ```
 
+Admins can add categories of their own under **Settings**, and choose there among the
+models listed in `LLM_CHOICES`.
+
 `LLM_ANALYZE` turns on sorting and summaries, `LLM_DRAFT` replies, and
 `GMAIL_ACTIONS=on` everything that changes something in Gmail. Set the last one before
 connecting the mailbox, because Google has to be asked for more than reading.
@@ -163,6 +166,10 @@ Do not expose Postgres or Redis publicly.
 - **People see their own mail.** Postgres itself limits every query of the dashboard
   to the mailboxes a person owns or was given, whatever their role. Admins get
   numbers. A reveal is written to the audit log, which the app cannot change.
+- **Mail that cannot be sanitized** is never shown to a cloud model and its text is not
+  stored. If the model that reads mail runs locally, it may still choose a category,
+  a priority and whether a reply is needed. That is all it can return, so nothing of
+  the mail gets out. Otherwise the message is only marked for its owner to read in Gmail.
 - **Real values expire.** They are deleted 30 days after a conversation's last message.
 - **Raw mail stays in memory.** The worker fetches a message, sanitizes it and
   stores the result in one job. Redis holds IDs only, logs hold IDs, counts and
@@ -199,13 +206,11 @@ or a failed startup probe (exit 2) still fails the build.
   No speed has been measured, and there are no numbers for sorting quality. A local
   model that is too slow for a message sends it to `needs_review`, from where
   `pnpm mailbox:retry` takes it back.
-- Mail that cannot be sanitized is never shown to any model, not even a local one.
-  Its owner reads it in Gmail. The spec allowed a local model here.
-- Categories are a fixed list; an organization cannot add its own.
 - One person belongs to one organization.
 - If the worker dies in the moment between putting a digest into Gmail and noting it,
   the digest arrives twice.
-- There are no traces (OpenTelemetry, Langfuse). The log and the cost page stand in for them.
+- Traces go to an OpenTelemetry server you already have; none is part of `infra/`. They hold no
+  prompts or answers, not even sanitized ones.
 - The numbers use patterns + NER only. The detectors were tuned while looking at
   seeds 1 to 4, so the held-out runs are the fairer estimate.
 - Some companies with name-like names are masked as people: 11 of 48 company mentions

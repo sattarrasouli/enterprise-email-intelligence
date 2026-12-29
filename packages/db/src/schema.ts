@@ -1,4 +1,4 @@
-import { CATEGORIES, type EmailInsight, type Priority, type SanitizedAddress, type SanitizedText } from "@eei/core";
+import { type Category, type EmailInsight, type Priority, type SanitizedAddress, type SanitizedText } from "@eei/core";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -33,7 +33,7 @@ export const REVIEW_REASONS = [
   "parse_failed",
   "internal",
 ] as const;
-export const INSIGHT_STATUSES = ["ok", "needs_review"] as const;
+export const INSIGHT_STATUSES = ["ok", "sorted", "needs_review"] as const;
 export const MODEL_TASKS = ["analyze", "draft", "digest"] as const;
 export const MODEL_OUTCOMES = ["ok", "invalid_output", "failed"] as const;
 export type InsightStatus = (typeof INSIGHT_STATUSES)[number];
@@ -264,7 +264,10 @@ export const auditLog = pgTable(
   ],
 );
 
-/** What a model said about one stored message. `needs_review`: no model gave a usable answer. */
+/**
+ * What a model said about one stored message. `sorted`: a local model read a message that could not be sanitized,
+ * and only its choices are kept. `needs_review`: no model gave a usable answer.
+ */
 export const insights = pgTable(
   "insights",
   {
@@ -272,7 +275,7 @@ export const insights = pgTable(
     orgId: orgId(),
     mailboxId: uuid("mailbox_id").notNull(),
     status: text("status", { enum: INSIGHT_STATUSES }).notNull(),
-    category: text("category", { enum: CATEGORIES }),
+    category: text("category").$type<Category>(),
     priority: smallint("priority").$type<Priority>(),
     summary: text("summary").$type<SanitizedText>(),
     actionItems: jsonb("action_items").$type<SanitizedText[]>(),
@@ -299,6 +302,10 @@ export const insights = pgTable(
     check(
       "insights_ok_is_complete_check",
       sql`${t.status} <> 'ok' or num_nulls(${t.category}, ${t.priority}, ${t.summary}, ${t.actionItems}, ${t.deadlines}, ${t.needsReply}, ${t.confidence}) = 0`,
+    ),
+    check(
+      "insights_sorted_has_no_text_check",
+      sql`${t.status} <> 'sorted' or (num_nonnulls(${t.summary}, ${t.actionItems}, ${t.deadlines}) = 0 and num_nulls(${t.category}, ${t.priority}, ${t.needsReply}, ${t.confidence}) = 0)`,
     ),
     mailboxPolicy("insights_current_org", t),
   ],

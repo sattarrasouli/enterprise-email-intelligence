@@ -7,7 +7,7 @@ const base = { LLM_SANITIZE: "ollama:llama3.2:3b", VAULT_MASTER_KEY: key32 };
 describe("loadConfig", () => {
   it("parses a valid env and applies defaults", () => {
     const c = loadConfig(base);
-    expect(c.llm).toEqual({ sanitize: "ollama:llama3.2:3b", prices: {}, timeoutMs: 120_000 });
+    expect(c.llm).toEqual({ sanitize: "ollama:llama3.2:3b", choices: [], prices: {}, timeoutMs: 120_000 });
     expect(c.ollama.baseURL).toBe("http://localhost:11434");
     expect(c.compat).toEqual([]);
     expect(c.vault.masterKey.length).toBe(32);
@@ -35,6 +35,14 @@ describe("loadConfig", () => {
     expect(() => loadConfig(env)).toThrow(/DEEPSEEK_API_KEY/);
     const c = loadConfig({ ...env, DEEPSEEK_API_KEY: "k" });
     expect(c.deepseek?.apiKey).toBe("k");
+  });
+
+  it("checks LLM_CHOICES like the other models", () => {
+    const env = { ...base, LLM_ANALYZE: "ollama:a", LLM_CHOICES: "ollama:a, ollama:b" };
+    expect(loadConfig(env).llm.choices).toEqual(["ollama:a", "ollama:b"]);
+    expect(() => loadConfig({ ...env, LLM_CHOICES: "gpt" })).toThrow(/LLM_CHOICES/);
+    expect(() => loadConfig({ ...env, LLM_CHOICES: "deepseek:x" })).toThrow(/DEEPSEEK_API_KEY/);
+    expect(() => loadConfig({ ...env, LLM_ANALYZE: "" })).toThrow(/LLM_ANALYZE/);
   });
 
   it("normalizes ORG_DOMAINS and PII_ALLOWLIST", () => {

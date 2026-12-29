@@ -4,7 +4,7 @@ import { type FormEvent, useState } from "react";
 import { useMe } from "../../components/shell";
 import { Check, Failure, Field, Loading, Page, Sealed } from "../../components/ui";
 import { api, type MessageDetail } from "../../lib/api";
-import { CATEGORY_NAMES, PRIORITY_NAMES } from "../../lib/format";
+import { categoryList, PRIORITY_NAMES } from "../../lib/format";
 import { useAction, useData } from "../../lib/hooks";
 
 type Result = Record<"category" | "priority" | "needsReply" | "directRecall" | "otherRecall" | "precision", number | null> & { messages: number };
@@ -28,6 +28,7 @@ function LabelForm({ message, onSaved }: { message: MessageDetail; onSaved(): Pr
     hiddenWrongly: 0,
   });
   const action = useAction();
+  const { categories } = useMe();
   const save = (e: FormEvent) => {
     e.preventDefault();
     void action.run(async () => {
@@ -53,7 +54,7 @@ function LabelForm({ message, onSaved }: { message: MessageDetail; onSaved(): Pr
         {count("hiddenWrongly", "Values hidden without need", "Such as a company or product taken for a person.")}
         <div className="row">
           <Field label="Right category"><select value={label.category} onChange={(e) => setLabel({ ...label, category: e.target.value as Category })}>
-            {Object.entries(CATEGORY_NAMES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+            {categoryList(categories).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select></Field>
           <Field label="Right priority"><select value={label.priority} onChange={(e) => setLabel({ ...label, priority: Number(e.target.value) as 1 | 2 | 3 | 4 })}>
             {Object.entries(PRIORITY_NAMES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}

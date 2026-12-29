@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CATEGORY_NAMES, CustomCategoryIdSchema } from "./insight.js";
 
 const timeZone = z.string().refine((zone) => {
   try {
@@ -8,6 +9,23 @@ const timeZone = z.string().refine((zone) => {
     return false;
   }
 }, "unknown time zone");
+
+const line = (max: number) => z.string().trim().max(max).regex(/^[^\p{Cc}]*$/u);
+
+/** Names the app already uses for categories and other labels. */
+const TAKEN = [...Object.values(CATEGORY_NAMES), "Today", "This week", "Needs reply", "Needs review"];
+
+export const CustomCategorySchema = z.object({
+  /** Stays the same when the name changes, so that sorted mail keeps its category. */
+  id: CustomCategoryIdSchema,
+  /** Also the name of the Gmail label. */
+  name: line(40).min(1).regex(/^[^/]+$/),
+  /** Tells the model what belongs here. */
+  description: line(200).default(""),
+});
+export type CustomCategory = z.infer<typeof CustomCategorySchema>;
+
+const isDistinct = (values: string[]) => new Set(values.map((v) => v.toLowerCase())).size === values.length;
 
 /** Chosen by the org's admins. Every field has a default, so an empty object is valid. */
 export const OrgSettingsSchema = z.object({
@@ -19,6 +37,16 @@ export const OrgSettingsSchema = z.object({
   drafts: z.boolean().default(true),
   /** Days after a thread's last activity until its real values are deleted. */
   vaultRetentionDays: z.number().int().min(1).max(3650).default(30),
+  /** On top of the built-in ones. */
+  categories: z
+    .array(CustomCategorySchema)
+    .max(20)
+    .refine((list) => isDistinct(list.map((c) => c.id)) && isDistinct([...TAKEN, ...list.map((c) => c.name)]), "duplicate")
+    .default([]),
+  /** IDs from the server's `LLM_CHOICES`; null is the server's own setting. */
+  models: z
+    .object({ analyze: z.string().max(200).nullable().default(null), draft: z.string().max(200).nullable().default(null) })
+    .prefault({}),
 });
 export type OrgSettings = z.infer<typeof OrgSettingsSchema>;
 
